@@ -102,6 +102,24 @@ describe('ad metrics survive the deletion of the entity they measure', () => {
     expect(row).toEqual({ adId: null, spendCents: 1234 });
   });
 
+  it('keeps the ad when the ad set is deleted', async () => {
+    const f = await fixture();
+    await db.delete(adSets).where(eq(adSets.id, f.adSetId));
+
+    const [ad] = await db
+      .select({ adSetId: adAds.adSetId, campaignId: adAds.campaignId })
+      .from(adAds)
+      .where(eq(adAds.id, f.adId));
+    expect(ad).toEqual({ adSetId: null, campaignId: f.campaignId });
+  });
+
+  it('refuses to delete a campaign that still has ad sets', async () => {
+    const f = await fixture();
+    await expect(
+      db.delete(adCampaigns).where(eq(adCampaigns.id, f.campaignId)),
+    ).rejects.toThrow();
+  });
+
   it('keeps the daily and breakdown rows when the campaign is deleted', async () => {
     const f = await fixture();
     // The ad set goes first: the campaign keeps its ad sets (restrict, 0116).

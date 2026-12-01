@@ -799,6 +799,13 @@
       "when": 1796084644931,
       "tag": "0115_metrics_keep_history_on_entity_delete",
       "breakpoints": true
+    },
+    {
+      "idx": 116,
+      "version": "7",
+      "when": 1796084707495,
+      "tag": "0116_ads_keep_rows_on_parent_delete",
+      "breakpoints": true
     }
   ]
 }

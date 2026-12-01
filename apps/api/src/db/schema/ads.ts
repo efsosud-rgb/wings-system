@@ -301,9 +301,10 @@ export const adSets = pgTable(
   {
     tenantId: tenantId(),
     id: uuid('id').primaryKey().defaultRandom(),
+    // A campaign with ad sets is archived, never deleted: the database refuses the delete.
     campaignId: uuid('campaign_id')
       .notNull()
-      .references(() => adCampaigns.id, { onDelete: 'cascade' }),
+      .references(() => adCampaigns.id, { onDelete: 'restrict' }),
     externalId: text('external_id').notNull(),
     name: text('name').notNull(),
     status: adCampaignStatusEnum('status').notNull().default('PAUSED'),
@@ -777,8 +778,8 @@ export const adAds = pgTable(
     adAccountId: uuid('ad_account_id')
       .notNull()
       .references(() => adAccounts.id),
-    adSetId: uuid('ad_set_id').references(() => adSets.id, { onDelete: 'cascade' }),
-    campaignId: uuid('campaign_id').references(() => adCampaigns.id, { onDelete: 'cascade' }),
+    adSetId: uuid('ad_set_id').references(() => adSets.id, { onDelete: 'set null' }),
+    campaignId: uuid('campaign_id').references(() => adCampaigns.id, { onDelete: 'set null' }),
     externalId: text('external_id').notNull(),
     name: text('name').notNull(),
     status: adCampaignStatusEnum('status').notNull().default('PAUSED'),
