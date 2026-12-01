@@ -5,8 +5,20 @@ const besideFeatures = () => {
   return `popup,width=${width},height=${height},left=${left},top=0`;
 };
 
+/** Only a plain https address opens: the CRM holds Meet/Zoom/Teams links, never `javascript:`. */
+const isHttps = (url: string) => {
+  try {
+    return new URL(url).protocol === 'https:';
+  } catch {
+    return false;
+  }
+};
+
 /** Opens the Meet in its own window beside the Wings, which stays where it is (deal or Agenda). */
 export function openMeetBeside(url: string) {
+  // The API already refuses a saved link outside https; this keeps the sink safe on its own
+  // (an old or mirrored row is enough to hand a `javascript:` address to the browser).
+  if (!isHttps(url)) return;
   window.open(url, 'wings-meet', `${besideFeatures()},noopener,noreferrer`);
 }
 
