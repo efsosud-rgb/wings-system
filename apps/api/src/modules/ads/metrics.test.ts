@@ -190,6 +190,27 @@ describe('ingesting daily metrics', () => {
     expect(rows[0]?.spendCents).toBe(4000);
   });
 
+  it('records the budget of the account\'s day, not of the UTC day, late at night', async () => {
+    // 02:00 UTC is still 23:00 of the previous day in São Paulo, when ingestion runs hourly.
+    const lateNight = new Date('2026-09-17T02:00:00.000Z');
+    const id = await account();
+    const client = new FakeMetaClient({
+      campaigns: [{ id: 'c1', name: 'Ativa', status: 'ACTIVE', dailyBudgetCents: 5000 }],
+    });
+    client.simulateDay('2026-09-16');
+    client.settleReporting();
+    await reconcileAccount(db, client, id, lateNight);
+
+    await ingestMetrics(db, client, id, 'campaign', '2026-09-01', lateNight);
+    const rows = await db.query.adMetricsDaily.findMany({
+      where: eq(adMetricsDaily.adAccountId, id),
+    });
+    expect(rows).toHaveLength(1);
+    // The day is still the 16th in the account's timezone: its budget is knowable.
+    expect(rows[0]?.day).toBe('2026-09-16');
+    expect(rows[0]?.dailyBudgetCents).toBe(5000);
+  });
+
   it('never touches the money-truth table', async () => {
     const id = await account();
     const client = new FakeMetaClient({
