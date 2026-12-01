@@ -222,6 +222,32 @@ describe('a bundle .zip of many exports', () => {
   });
 });
 
+describe('the limits of a package', () => {
+  it('refuses a package that expands past the uncompressed limit, before inflating the rest', () => {
+    const bytes = zip({ '_chat.txt': CHAT('Um') });
+    expect(() => conversationsOf('lote.zip', bytes, { uncompressedLimit: 16 })).toThrow(
+      /grande demais/,
+    );
+    // Under the limit the same package opens.
+    expect(conversationsOf('lote.zip', bytes, { uncompressedLimit: 1_000_000 })).toHaveLength(1);
+  });
+
+  it('refuses more than the allowed zip layers instead of expanding them', () => {
+    const four = zip({ 'nivel4.txt': CHAT('Fundo') });
+    const three = zip({ 'l3.zip': four });
+    const two = zip({ 'l2.zip': three });
+    expect(() => conversationsOf('tudo.zip', zip({ 'l1.zip': two }))).toThrow(/grande demais/);
+  });
+
+  it('still opens the two nested layers the Admin already hands over', () => {
+    const result = conversationsOf(
+      'tudo.zip',
+      zip({ 'lote-a.zip': zip({ 'a.zip': zip({ '_chat.txt': CHAT('A') }) }) }),
+    );
+    expect(namesOf(result)).toEqual(['a.zip']);
+  });
+});
+
 describe('what is neither a .txt nor a .zip', () => {
   it('gives no conversation', () => {
     expect(conversationsOf('foto.jpg', IMAGE)).toEqual([]);
