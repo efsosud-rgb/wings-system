@@ -28,8 +28,7 @@ const isZip = (name: string) => /\.zip$/i.test(name);
 const baseName = (path: string) => path.split('/').pop() ?? path;
 const ignored = (path: string) => /(^|\/)__MACOSX\//.test(path) || baseName(path).startsWith('.');
 
-const tooLarge = () =>
-  new Error('pacote grande demais ao abrir: acima do limite descompactado');
+const tooLarge = () => new Error('pacote grande demais ao abrir: acima do limite descompactado');
 
 /** One file as the Admin gave it: zero, one or many conversations. */
 export function conversationsOf(
