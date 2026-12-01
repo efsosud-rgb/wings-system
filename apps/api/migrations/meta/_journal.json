@@ -806,6 +806,13 @@
       "when": 1796084707495,
       "tag": "0116_ads_keep_rows_on_parent_delete",
       "breakpoints": true
+    },
+    {
+      "idx": 117,
+      "version": "7",
+      "when": 1796084757641,
+      "tag": "0117_ro_client_pii_revoke",
+      "breakpoints": true
     }
   ]
 }
