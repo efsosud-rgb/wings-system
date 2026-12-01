@@ -197,8 +197,11 @@ export async function ingestMetrics(
   }
 
   // Only today's budget is knowable; for a past day we record nothing rather
-  // than a number that would look authoritative and be wrong.
-  const todayInAccountTz = now.toISOString().slice(0, 10);
+  // than a number that would look authoritative and be wrong. "Today" is the
+  // account's day (São Paulo), not UTC: from 21h to midnight UTC they differ.
+  const todayInAccountTz = new Intl.DateTimeFormat('en-CA', {
+    timeZone: 'America/Sao_Paulo',
+  }).format(now);
 
   let spendCents = 0;
   let conversions = 0;

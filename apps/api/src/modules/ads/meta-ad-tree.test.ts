@@ -686,8 +686,12 @@ describe('resuming a campaign the system created', () => {
     expect(resumed).toMatchObject({ ok: true, outcome: 'applied' });
 
     const statusWrites = api.writes().slice(before);
-    // The campaign is the last switch: until it is on, nothing delivers.
-    expect(statusWrites.map((call) => call.path)).toEqual([...ads, ...adSets, campaignId]);
+    const paths = statusWrites.map((call) => call.path);
+    // The ads may be switched on in any order (they come from the database without an
+    // ORDER BY); what matters is every one of them, then the ad set, then the campaign.
+    expect([...paths].sort()).toEqual([...ads, ...adSets, campaignId].sort());
+    expect([...paths.slice(0, ads.length)].sort()).toEqual([...ads].sort());
+    expect(paths.slice(ads.length)).toEqual([...adSets, campaignId]);
     for (const call of statusWrites) expect(call.fields).toEqual({ status: 'ACTIVE' });
     expect(api.state.campaigns[0]?.status).toBe('ACTIVE');
     for (const id of [...adSets, ...ads]) expect(api.state.objects.get(id)?.status).toBe('ACTIVE');
