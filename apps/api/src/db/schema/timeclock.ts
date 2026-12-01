@@ -1,4 +1,6 @@
+import { sql } from 'drizzle-orm';
 import {
+  type AnyPgColumn,
   bigint,
   bigserial,
   boolean,
@@ -10,6 +12,7 @@ import {
   text,
   time,
   timestamp,
+  uniqueIndex,
   uuid,
 } from 'drizzle-orm/pg-core';
 import {
@@ -68,7 +71,9 @@ export const timeEntries = pgTable(
     /** Session that produced a login/logout entry, for traceability. */
     sessionId: text('session_id'),
     /** Set when the row came from an approved adjustment. */
-    adjustmentId: uuid('adjustment_id'),
+    adjustmentId: uuid('adjustment_id').references((): AnyPgColumn => timeAdjustments.id, {
+      onDelete: 'restrict',
+    }),
     ip: text('ip'),
     userAgent: text('user_agent'),
     createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
@@ -84,7 +89,10 @@ export const timeAdjustments = pgTable(
     employeeId: uuid('employee_id')
       .notNull()
       .references(() => employees.id),
-    relatedEntryId: bigint('related_entry_id', { mode: 'bigint' }),
+    relatedEntryId: bigint('related_entry_id', { mode: 'bigint' }).references(
+      () => timeEntries.id,
+      { onDelete: 'restrict' },
+    ),
     requestedBy: uuid('requested_by')
       .notNull()
       .references(() => employees.id),
@@ -96,7 +104,13 @@ export const timeAdjustments = pgTable(
     createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
     decidedAt: timestamp('decided_at', { withTimezone: true }),
   },
-  (table) => [index('time_adjustments_employee_idx').on(table.employeeId, table.status)],
+  (table) => [
+    index('time_adjustments_employee_idx').on(table.employeeId, table.status),
+    // One pending correction per entry: two approvals cannot credit it twice.
+    uniqueIndex('time_adjustments_pending_entry_uq')
+      .on(table.relatedEntryId)
+      .where(sql`status = 'pending' and related_entry_id is not null`),
+  ],
 );
 
 /** Nightly rollup used by RH/DP screens; always recomputable from time_entries. */
