@@ -7,9 +7,14 @@
 
 export type CsvCell = string | number | null | undefined;
 
+/** A text cell Excel or Sheets would run as a formula: a campaign or ad name can be written by anyone. */
+const FORMULA_START = /^[=+\-@\t\r]/;
+
 function escape(cell: CsvCell): string {
   if (cell === null || cell === undefined) return '';
-  const text = typeof cell === 'number' ? String(cell).replace('.', ',') : cell;
+  let text = typeof cell === 'number' ? String(cell).replace('.', ',') : cell;
+  // An apostrophe keeps the cell as text; a negative number is a number and stays untouched.
+  if (typeof cell === 'string' && FORMULA_START.test(text)) text = `'${text}`;
   return /[";\n\r]/.test(text) ? `"${text.replace(/"/g, '""')}"` : text;
 }
 
