@@ -172,11 +172,14 @@ export function segmentsToSrt(
   segments: readonly { start: number; end: number; text: string }[],
 ): string {
   const stamp = (seconds: number) => {
-    const total = Math.max(0, seconds);
-    const hours = Math.floor(total / 3600);
-    const minutes = Math.floor((total % 3600) / 60);
-    const whole = Math.floor(total % 60);
-    const millis = Math.round((total - Math.floor(total)) * 1000);
+    // Round once, to the millisecond, so 59,9996 s becomes 00:01:00,000 instead of the
+    // invalid 00:00:59,1000 some players refuse.
+    const totalMs = Math.round(Math.max(0, seconds) * 1000);
+    const totalSeconds = Math.floor(totalMs / 1000);
+    const hours = Math.floor(totalSeconds / 3600);
+    const minutes = Math.floor(totalSeconds / 60) % 60;
+    const whole = totalSeconds % 60;
+    const millis = totalMs % 1000;
     const pad = (value: number, size = 2) => String(value).padStart(size, '0');
     return `${pad(hours)}:${pad(minutes)}:${pad(whole)},${pad(millis, 3)}`;
   };
