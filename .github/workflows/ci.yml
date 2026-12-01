@@ -17,6 +17,10 @@ jobs:
           POSTGRES_USER: wings
           POSTGRES_PASSWORD: wings_ci
           POSTGRES_DB: wings_system
+          # Every API test file migrates its own throwaway database. With the default 64 and
+          # about a hundred connections, parallel migrations exhaust the shared lock table
+          # (53200, "out of shared memory"); the CI run of 01/12/2026 lost 7 files that way.
+          POSTGRES_INITDB_ARGS: "--set max_locks_per_transaction=512"
         ports:
           - "127.0.0.1:5432:5432"
         options: >-
