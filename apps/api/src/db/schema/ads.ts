@@ -1068,5 +1068,9 @@ export const adAlerts = pgTable(
     uniqueIndex('ad_alerts_open_uq')
       .on(table.adAccountId, table.kind, table.entityExternalId)
       .where(sql`resolved_at is null`),
+    // The index above does not cover account alerts: two nulls are different keys in Postgres.
+    uniqueIndex('ad_alerts_open_account_uq')
+      .on(table.adAccountId, table.kind)
+      .where(sql`resolved_at is null and entity_external_id is null`),
   ],
 );
