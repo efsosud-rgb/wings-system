@@ -1,3 +1,4 @@
+import { randomBytes } from 'node:crypto';
 import { LEAD_PIPELINES, type LeadPipeline } from '@wings/shared';
 import { createDb } from '../db/client.js';
 import { loadDotEnv } from '../db/load-env.js';
@@ -77,6 +78,16 @@ export function formatImport(result: RdImportResult, ownerAllowlist = false): st
   ].join('\n');
 }
 
+/**
+ * The lote's id, read by `leads-import-rd-undo --batch=`. It carries the second and a random
+ * suffix: two runs in the same minute (a retry after a failure, two operators) must not share
+ * one, or undoing one takes the other's leads back too.
+ */
+export function batchIdOf(now: Date): string {
+  const stamp = now.toISOString().replace(/[-:]/g, '').slice(0, 15);
+  return `rd-crm-${stamp}Z-${randomBytes(3).toString('hex')}`;
+}
+
 async function main() {
   loadDotEnv();
   const env = loadEnv(process.env);
@@ -93,9 +104,7 @@ async function main() {
   if (onlyPipelines?.some((name) => !LEAD_PIPELINES.includes(name)))
     throw new Error(`--pipeline must be a list of: ${LEAD_PIPELINES.join(', ')}`);
   // One id per applied run: new leads carry it, and `leads-import-rd-undo --batch=<id>` takes the run back.
-  const batchId = apply
-    ? `rd-crm-${new Date().toISOString().replace(/[-:]/g, '').slice(0, 13)}Z`
-    : undefined;
+  const batchId = apply ? batchIdOf(new Date()) : undefined;
   const { db, pool } = createDb(env.DATABASE_URL);
   try {
     if (batchId) console.warn(`lote: ${batchId}`);
