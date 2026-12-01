@@ -92,15 +92,13 @@ describe('the simulation plan of the RD import', () => {
     sellers = [first.id, second.id];
     keeper = kept.id;
     // Two sellers in the Formatação rotation; the Expansão rotation has nobody.
-    await db
-      .insert(crmDistributionMembers)
-      .values(
-        sellers.map((employeeId) => ({
-          pipeline: 'formatacao' as const,
-          employeeId,
-          active: true,
-        })),
-      );
+    await db.insert(crmDistributionMembers).values(
+      sellers.map((employeeId) => ({
+        pipeline: 'formatacao' as const,
+        employeeId,
+        active: true,
+      })),
+    );
     await db
       .insert(rdUserMap)
       .values({ rdUserId: 'u-keep', rdName: 'Vendedor', employeeId: keeper });

@@ -51,23 +51,17 @@ function adjustment(relatedEntryId: bigint | null) {
 describe('time clock adjustments are tied to their entry', () => {
   it('accepts a correction for a real entry', async () => {
     const entryId = await newEntry();
-    await expect(
-      db.insert(timeAdjustments).values(adjustment(entryId)),
-    ).resolves.toBeDefined();
+    await expect(db.insert(timeAdjustments).values(adjustment(entryId))).resolves.toBeDefined();
   });
 
   it('refuses a correction for an entry that does not exist', async () => {
-    await expect(
-      db.insert(timeAdjustments).values(adjustment(9_999_999n)),
-    ).rejects.toThrow();
+    await expect(db.insert(timeAdjustments).values(adjustment(9_999_999n))).rejects.toThrow();
   });
 
   it('refuses a second pending correction for the same entry', async () => {
     const entryId = await newEntry();
     await db.insert(timeAdjustments).values(adjustment(entryId));
-    await expect(
-      db.insert(timeAdjustments).values(adjustment(entryId)),
-    ).rejects.toThrow();
+    await expect(db.insert(timeAdjustments).values(adjustment(entryId))).rejects.toThrow();
   });
 
   it('refuses a time entry that points at an adjustment that does not exist', async () => {

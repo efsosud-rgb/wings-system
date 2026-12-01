@@ -44,7 +44,9 @@ describe('the open-alert index', () => {
   });
 
   it('allows a new account alert once the first is resolved', async () => {
-    await db.insert(adAlerts).values(accountAlert({ kind: 'conversion_silence', resolvedAt: new Date() }));
+    await db
+      .insert(adAlerts)
+      .values(accountAlert({ kind: 'conversion_silence', resolvedAt: new Date() }));
     await expect(
       db.insert(adAlerts).values(accountAlert({ kind: 'conversion_silence' })),
     ).resolves.toBeDefined();

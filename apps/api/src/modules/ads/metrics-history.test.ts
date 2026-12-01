@@ -76,7 +76,14 @@ async function fixture() {
       spendCents: 1234,
     })
     .returning({ id: adMetricsBreakdownDaily.id });
-  return { accountId: account!.id, campaignId: campaign!.id, adSetId: adSet!.id, adId: ad!.id, metricId: metric!.id, breakdownId: breakdown!.id };
+  return {
+    accountId: account!.id,
+    campaignId: campaign!.id,
+    adSetId: adSet!.id,
+    adId: ad!.id,
+    metricId: metric!.id,
+    breakdownId: breakdown!.id,
+  };
 }
 
 describe('ad metrics survive the deletion of the entity they measure', () => {
@@ -115,9 +122,7 @@ describe('ad metrics survive the deletion of the entity they measure', () => {
 
   it('refuses to delete a campaign that still has ad sets', async () => {
     const f = await fixture();
-    await expect(
-      db.delete(adCampaigns).where(eq(adCampaigns.id, f.campaignId)),
-    ).rejects.toThrow();
+    await expect(db.delete(adCampaigns).where(eq(adCampaigns.id, f.campaignId))).rejects.toThrow();
   });
 
   it('keeps the daily and breakdown rows when the campaign is deleted', async () => {

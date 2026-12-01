@@ -36,7 +36,11 @@ afterAll(async () => {
 async function freshContact(): Promise<string> {
   const [contact] = await db
     .insert(waContacts)
-    .values({ phone: `5511${Math.floor(Math.random() * 1e9).toString().padStart(9, '0')}` })
+    .values({
+      phone: `5511${Math.floor(Math.random() * 1e9)
+        .toString()
+        .padStart(9, '0')}`,
+    })
     .returning({ id: waContacts.id });
   return contact!.id;
 }
