@@ -45,7 +45,9 @@ export function readFirstTouch(cookie: string): Tracking | null {
     for (const [key, value] of Object.entries(parsed)) {
       if (KEYS.has(key) && typeof value === 'string') kept[key as SiteFormTrackingKey] = value;
     }
-    return kept;
+    // An empty cookie is no first touch: a visit without UTM must not freeze out
+    // the campaign that brings the person back within the 90 days.
+    return Object.keys(kept).length > 0 ? kept : null;
   } catch {
     return null;
   }
@@ -70,6 +72,8 @@ export function captureFirstTouch(
   } catch {
     // no usable referrer
   }
+  // Nothing to keep yet: leave the cookie for the visit that really brings the campaign.
+  if (Object.keys(tracking).length === 0) return tracking;
   doc.cookie = `${FIRST_TOUCH_COOKIE}=${encodeURIComponent(JSON.stringify(tracking))}; Max-Age=${MAX_AGE_SECONDS}; Path=/; SameSite=Lax${href.startsWith('https:') ? '; Secure' : ''}`;
   return tracking;
 }

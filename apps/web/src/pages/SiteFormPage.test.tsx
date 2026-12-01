@@ -376,4 +376,27 @@ describe('first touch cookie', () => {
     const doc = { cookie: '', referrer: 'https://staging.wingssystem.online/outra' };
     expect(captureFirstTouch(doc, 'https://staging.wingssystem.online/lp/x')).toEqual({});
   });
+
+  it('does not write an empty cookie, so a later campaign still becomes the first touch', () => {
+    const doc = { cookie: '', referrer: 'https://staging.wingssystem.online/outra' };
+    expect(captureFirstTouch(doc, 'https://staging.wingssystem.online/lp/x')).toEqual({});
+    expect(doc.cookie).toBe('');
+
+    const later = captureFirstTouch(
+      doc,
+      'https://staging.wingssystem.online/lp/x?utm_source=google',
+    );
+    expect(later).toEqual({ utm_source: 'google' });
+    expect(doc.cookie).toContain(FIRST_TOUCH_COOKIE);
+  });
+
+  it('treats an empty first-touch cookie left by an older version as no first touch', () => {
+    const doc = { cookie: `${FIRST_TOUCH_COOKIE}=%7B%7D`, referrer: '' };
+    const tracking = captureFirstTouch(
+      doc,
+      'https://staging.wingssystem.online/lp/x?utm_source=ig',
+    );
+    expect(tracking).toEqual({ utm_source: 'ig' });
+    expect(doc.cookie).toContain('utm_source');
+  });
 });
