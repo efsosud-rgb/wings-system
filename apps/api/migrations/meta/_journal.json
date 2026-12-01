@@ -827,6 +827,13 @@
       "when": 1796084887514,
       "tag": "0119_alerts_open_account_uq",
       "breakpoints": true
+    },
+    {
+      "idx": 120,
+      "version": "7",
+      "when": 1796084936595,
+      "tag": "0120_whatsapp_state_checks",
+      "breakpoints": true
     }
   ]
 }
