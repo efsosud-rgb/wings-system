@@ -792,6 +792,13 @@
       "when": 1793812661596,
       "tag": "0114_enrichment_ledger_without_lead",
       "breakpoints": true
+    },
+    {
+      "idx": 115,
+      "version": "7",
+      "when": 1796084644931,
+      "tag": "0115_metrics_keep_history_on_entity_delete",
+      "breakpoints": true
     }
   ]
 }
