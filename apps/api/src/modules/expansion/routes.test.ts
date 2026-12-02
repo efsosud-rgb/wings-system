@@ -65,6 +65,16 @@ describe('expansion landing pages', () => {
 
     expect((await put({ identifier: 'lp-nova', brand: 'Marca Nova' })).statusCode).toBe(200);
     expect((await activeRules(db)).map((rule) => rule.identifier)).toContain('lp-nova');
+    // A page added on this screen is born without making an RD deal: RD's own
+    // automation may already make it, and a duplicate costs a lead. The Landing
+    // pages screen turns it on afterwards.
+    expect(
+      (
+        await db.query.leadSourceRules.findFirst({
+          where: eq(leadSourceRules.pattern, 'lp-nova'),
+        })
+      )?.rdDealIntake,
+    ).toBe(false);
 
     // Held back from RD deals (Eric, 01/10): still a rule, but no run makes a deal from it.
     await db
