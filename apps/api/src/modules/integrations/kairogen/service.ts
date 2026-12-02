@@ -532,7 +532,8 @@ export function creditsFrom(result: McpToolResult, now: Date): KairogenCredits {
   const balance = typeof value === 'number' && Number.isFinite(value) ? value : null;
   return {
     balance,
-    raw: balance === null ? result.text.slice(0, 200) || null : null,
+    // A code, not the provider's words: its text is data and never goes to the screen.
+    detail: balance === null ? 'sem_saldo_na_resposta' : null,
     checkedAt: now.toISOString(),
   };
 }

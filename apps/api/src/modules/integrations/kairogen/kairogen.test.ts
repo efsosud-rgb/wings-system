@@ -551,13 +551,22 @@ describe('reading the balance', () => {
     expect(creditsFrom({ data: answer, text: '' }, now).balance).toBe(94);
     expect(creditsFrom({ data: { stats: answer.stats }, text: '' }, now).balance).toBeNull();
     // A number in a sentence is not a balance: "1 generation so far, 310 credits" is ambiguous.
-    expect(creditsFrom({ data: null, text: 'You have 310 credits left' }, now)).toMatchObject({
+    // And the provider's words never leave this function: only a code of ours does.
+    const sentence = 'You have 310 credits left';
+    expect(creditsFrom({ data: null, text: sentence }, now)).toMatchObject({
       balance: null,
-      raw: 'You have 310 credits left',
+      detail: 'sem_saldo_na_resposta',
     });
+    expect(JSON.stringify(creditsFrom({ data: null, text: sentence }, now))).not.toContain(
+      'credits left',
+    );
     expect(creditsFrom({ data: null, text: 'unknown' }, now)).toMatchObject({
       balance: null,
-      raw: 'unknown',
+      detail: 'sem_saldo_na_resposta',
+    });
+    expect(creditsFrom({ data: { credits_remaining: 5 }, text: '' }, now)).toMatchObject({
+      balance: 5,
+      detail: null,
     });
   });
 });

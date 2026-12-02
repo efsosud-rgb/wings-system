@@ -96,7 +96,7 @@ describe('Configurações → Integrações → Kairogen', () => {
         connectedByName: 'Eric',
         connectedAt: '2026-09-21T18:30:00.000Z',
         scopes: ['kairogen:read', 'kairogen:generate'],
-        credits: { balance: 1250, raw: null, checkedAt: '2026-09-21T18:30:00.000Z' },
+        credits: { balance: 1250, detail: null, checkedAt: '2026-09-21T18:30:00.000Z' },
         protocolVersion: '2025-06-18',
         tools: [{ name: 'get_credits', description: 'Saldo', inputSchema: { type: 'object' } }],
       }),
