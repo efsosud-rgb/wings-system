@@ -72,6 +72,35 @@ Tela que não conseguiu carregar mostra **"—" e o motivo**
 - `POST /auth/forgot-password` responde igual para e-mail existente ou não —
   um visitante anônimo não pode descobrir quem tem conta.
 
+## Primeiro Admin Master (bootstrap)
+
+O primeiro Admin Master não recebe convite de ninguém: um comando cria a conta.
+Dentro do contêiner da API, depois de `db:migrate` e `db:seed`:
+
+```bash
+node dist/db/bootstrap-admin.js --email <e-mail> --name "<nome>" \
+  --cpf <cpf> --phone <ddd+número> --birth-date AAAA-MM-DD --invite
+```
+
+- **Prefira `--invite`**: a conta nasce sem senha e a pessoa escolhe a própria
+  pelo link (7 dias, uso único). O link só é impresso com `--print-link`, e só
+  num terminal que o operador controla: a saída de um contêiner fica no log
+  dele, e o link é a credencial que define a senha. Sem `--print-link`, ele é
+  refeito depois com `db:invite-link --email <e> --send` (ou `--print-link`, no
+  terminal).
+- **Senha escolhida na hora** vem de `WINGS_BOOTSTRAP_PASSWORD` (12 caracteres
+  ou mais), nunca de um argumento: argumento aparece em `ps`, no histórico do
+  shell e no log do job. `--password` é recusado com essa explicação.
+- **`--phone` e `--birth-date` são obrigatórios e não têm valor inventado**: as
+  colunas são `NOT NULL`, e uma data ou telefone de mentira ficaria no cadastro
+  parecendo verdade. Se o dado não existe, ele é obtido com a pessoa antes.
+- A pessoa e a credencial (quando há senha) entram na mesma transação; uma falha
+  no meio não deixa funcionário ativo sem senha. O comando se recusa a tocar em
+  e-mail já cadastrado, então repetir é seguro.
+
+Variáveis usadas: `DATABASE_URL`, `CPF_ENCRYPTION_KEY`, `CPF_INDEX_KEY` e, com
+`--invite`, `APP_BASE_URL`.
+
 ## Troca do e-mail de login e inativação
 
 Decidido em 13/10/2026, depois da auditoria de segurança. Quem controla o
