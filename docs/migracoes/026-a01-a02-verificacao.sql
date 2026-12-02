@@ -1,0 +1,61 @@
+-- Read-only check for the two old migrations that ran without a tenant filter
+-- (audit 04/11/2026: findings 026-A01 and 026-A02). Nothing here writes.
+--
+-- Run it against a copy of the database, or through the read-only role:
+--   wings-staging-sql --file docs/migracoes/026-a01-a02-verificacao.sql
+-- Every query answers with ids and counts only, never names, phones or e-mails.
+--
+-- 026-A01 (apps/api/migrations/0065_crm_nucleo.sql:98-131) copied leads into
+-- `crm_contacts` without `tenant_id`; the column fell to the default tenant.
+
+-- ---------------------------------------------------------------------------
+-- 026-A01, query 1: a contact tied to a lead of another tenant.
+-- Expected on a healthy database: no rows.
+-- ---------------------------------------------------------------------------
+SELECT
+  lc.lead_id,
+  l.tenant_id AS lead_tenant_id,
+  lc.contact_id,
+  c.tenant_id AS contact_tenant_id
+FROM lead_contacts lc
+JOIN leads l ON l.id = lc.lead_id
+JOIN crm_contacts c ON c.id = lc.contact_id
+WHERE l.tenant_id <> c.tenant_id
+ORDER BY lc.lead_id, lc.contact_id
+LIMIT 500;
+
+-- ---------------------------------------------------------------------------
+-- 026-A01, query 2: one contact serving leads from more than one tenant (the
+-- "same phone, two companies, one contact" case). Expected: no rows.
+-- ---------------------------------------------------------------------------
+SELECT
+  c.id AS contact_id,
+  c.tenant_id AS contact_tenant_id,
+  count(DISTINCT l.tenant_id) AS lead_tenants,
+  count(DISTINCT l.id) AS lead_count
+FROM crm_contacts c
+JOIN lead_contacts lc ON lc.contact_id = c.id
+JOIN leads l ON l.id = lc.lead_id
+GROUP BY c.id, c.tenant_id
+HAVING count(DISTINCT l.tenant_id) > 1
+ORDER BY lead_tenants DESC, lead_count DESC
+LIMIT 500;
+
+-- ---------------------------------------------------------------------------
+-- 026-A01, query 3: how many contacts and links are affected, in one number.
+-- ---------------------------------------------------------------------------
+SELECT
+  (SELECT count(*)
+     FROM lead_contacts lc
+     JOIN leads l ON l.id = lc.lead_id
+     JOIN crm_contacts c ON c.id = lc.contact_id
+    WHERE l.tenant_id <> c.tenant_id) AS links_across_tenants,
+  (SELECT count(*)
+     FROM (
+       SELECT c.id
+         FROM crm_contacts c
+         JOIN lead_contacts lc ON lc.contact_id = c.id
+         JOIN leads l ON l.id = lc.lead_id
+        GROUP BY c.id
+       HAVING count(DISTINCT l.tenant_id) > 1
+     ) shared) AS contacts_shared_across_tenants;
