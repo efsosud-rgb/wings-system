@@ -41,7 +41,8 @@ async function main() {
   const employee = found.rows[0];
   if (!employee) {
     await pool.end();
-    throw new Error(`no employee with e-mail ${email}`);
+    // The address is personal data and this message lands in a container log.
+    throw new Error('no employee with the e-mail given');
   }
 
   const invite = await createInviteLink(db, { employeeId: employee.id, baseUrl });

@@ -91,7 +91,9 @@ async function main() {
   );
   if (existing.rows[0]) {
     await pool.end();
-    throw new Error(`employee already exists for ${email}`);
+    // The address is personal data and this message lands in a container log:
+    // the id identifies the record without carrying it.
+    throw new Error(`employee already exists: ${existing.rows[0].id}`);
   }
 
   const role = await db.query.roles.findFirst({ where: eq(roles.key, 'admin_master') });

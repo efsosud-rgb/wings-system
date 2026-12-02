@@ -269,6 +269,52 @@ describe('the Admin Master password never travels as an argument', () => {
     expect(row.rows[0]).toEqual({ birth_date: '1983-07-09', phone: '11988887777' });
   }, 30_000);
 
+  it('does not put the e-mail in the error of a repeated address or an unknown one', async () => {
+    const email = `repetido-${ran}@example.com`;
+    const first = await run(
+      'bootstrap-admin',
+      [
+        '--email',
+        email,
+        '--name',
+        'Pessoa de Teste',
+        '--cpf',
+        makeCpf(),
+        '--phone',
+        '11999990000',
+        '--birth-date',
+        '1980-05-20',
+        '--invite',
+      ],
+      baseEnv,
+    );
+    expect(first.code, first.output).toBe(0);
+    const repeated = await run(
+      'bootstrap-admin',
+      [
+        '--email',
+        email,
+        '--name',
+        'Pessoa de Teste',
+        '--cpf',
+        makeCpf(),
+        '--phone',
+        '11999990000',
+        '--birth-date',
+        '1980-05-20',
+        '--invite',
+      ],
+      baseEnv,
+    );
+    expect(repeated.code).not.toBe(0);
+    expect(repeated.output).not.toContain(email);
+
+    const unknown = `naoexiste-${ran}@example.com`;
+    const missing = await run('invite-link', ['--email', unknown], baseEnv);
+    expect(missing.code).not.toBe(0);
+    expect(missing.output).not.toContain(unknown);
+  }, 30_000);
+
   it('rejects --print-link without --invite', async () => {
     const result = await run('bootstrap-admin', [...bootstrapArgs(), '--print-link'], {
       ...baseEnv,
