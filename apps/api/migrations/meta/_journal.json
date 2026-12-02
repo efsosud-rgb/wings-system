@@ -792,6 +792,90 @@
       "when": 1793812661596,
       "tag": "0114_enrichment_ledger_without_lead",
       "breakpoints": true
+    },
+    {
+      "idx": 115,
+      "version": "7",
+      "when": 1796084644931,
+      "tag": "0115_metrics_keep_history_on_entity_delete",
+      "breakpoints": true
+    },
+    {
+      "idx": 116,
+      "version": "7",
+      "when": 1796084707495,
+      "tag": "0116_ads_keep_rows_on_parent_delete",
+      "breakpoints": true
+    },
+    {
+      "idx": 117,
+      "version": "7",
+      "when": 1796084757641,
+      "tag": "0117_ro_client_pii_revoke",
+      "breakpoints": true
+    },
+    {
+      "idx": 118,
+      "version": "7",
+      "when": 1796084841360,
+      "tag": "0118_bi_dw_force_rls",
+      "breakpoints": true
+    },
+    {
+      "idx": 119,
+      "version": "7",
+      "when": 1796084887514,
+      "tag": "0119_alerts_open_account_uq",
+      "breakpoints": true
+    },
+    {
+      "idx": 120,
+      "version": "7",
+      "when": 1796084936595,
+      "tag": "0120_whatsapp_state_checks",
+      "breakpoints": true
+    },
+    {
+      "idx": 121,
+      "version": "7",
+      "when": 1796085007607,
+      "tag": "0121_timeclock_adjustment_links",
+      "breakpoints": true
+    },
+    {
+      "idx": 122,
+      "version": "7",
+      "when": 1796171656644,
+      "tag": "0122_sharp_shen",
+      "breakpoints": true
+    },
+    {
+      "idx": 123,
+      "version": "7",
+      "when": 1796171806109,
+      "tag": "0123_gray_excalibur",
+      "breakpoints": true
+    },
+    {
+      "idx": 124,
+      "version": "7",
+      "when": 1796171857448,
+      "tag": "0124_ancient_boomerang",
+      "breakpoints": true
+    },
+    {
+      "idx": 125,
+      "version": "7",
+      "when": 1796171904576,
+      "tag": "0125_brainy_sentinel",
+      "breakpoints": true
+    },
+    {
+      "idx": 126,
+      "version": "7",
+      "when": 1796171937669,
+      "tag": "0126_great_doctor_faustus",
+      "breakpoints": true
     }
   ]
 }

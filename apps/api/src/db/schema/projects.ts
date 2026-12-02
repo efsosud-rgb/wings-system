@@ -65,6 +65,10 @@ export const clientProjects = pgTable(
 export const clientProjectStages = pgTable(
   'client_project_stages',
   {
+    tenantId: uuid('tenant_id')
+      .notNull()
+      .default(WINGS_TENANT_ID)
+      .references(() => tenants.id),
     id: uuid('id').primaryKey().defaultRandom(),
     projectId: uuid('project_id')
       .notNull()
@@ -82,7 +86,11 @@ export const clientProjectStages = pgTable(
     updatedAt: timestamp('updated_at', { withTimezone: true }),
   },
   (table) => [
-    uniqueIndex('client_project_stages_project_slot_idx').on(table.projectId, table.slot),
+    uniqueIndex('client_project_stages_project_slot_idx').on(
+      table.tenantId,
+      table.projectId,
+      table.slot,
+    ),
   ],
 );
 
@@ -96,7 +104,7 @@ export const clientProjectStatusHistory = pgTable(
     id: bigserial('id', { mode: 'bigint' }).primaryKey(),
     projectId: uuid('project_id')
       .notNull()
-      .references(() => clientProjects.id, { onDelete: 'cascade' }),
+      .references(() => clientProjects.id, { onDelete: 'restrict' }),
     fromStatus: clientProjectStatusEnum('from_status'),
     toStatus: clientProjectStatusEnum('to_status').notNull(),
     reason: text('reason'),

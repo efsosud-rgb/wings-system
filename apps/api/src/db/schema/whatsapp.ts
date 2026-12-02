@@ -3,6 +3,7 @@ import { sql } from 'drizzle-orm';
 import {
   bigint,
   boolean,
+  check,
   index,
   integer,
   jsonb,
@@ -156,6 +157,11 @@ export const waConversations = pgTable(
       .where(sql`${table.numberId} is not null`),
     index('wa_conversations_lead_idx').on(table.leadId),
     index('wa_conversations_last_idx').on(table.lastMessageAt),
+    check('wa_conversations_status_check', sql`${table.status} in ('open', 'closed')`),
+    check(
+      'wa_conversations_attendance_check',
+      sql`${table.attendance} in ('sofia', 'waiting_seller', 'waiting_human', 'with_person', 'closed')`,
+    ),
   ],
 );
 
@@ -350,6 +356,15 @@ export const waMessages = pgTable(
     index('wa_messages_media_idx')
       .on(table.createdAt)
       .where(sql`(${table.content} -> 'media' ->> 'id') is not null`),
+    check('wa_messages_direction_check', sql`${table.direction} in ('in', 'out')`),
+    check(
+      'wa_messages_author_check',
+      sql`${table.author} in ('contact', 'employee', 'sofia', 'system', 'app')`,
+    ),
+    check(
+      'wa_messages_status_check',
+      sql`${table.status} is null or ${table.status} in ('pending', 'sent', 'delivered', 'read', 'played', 'failed')`,
+    ),
   ],
 );
 
@@ -399,6 +414,7 @@ export const waMessageFiles = pgTable(
 export const waConversationReads = pgTable(
   'wa_conversation_reads',
   {
+    tenantId: tenantId(),
     conversationId: uuid('conversation_id')
       .notNull()
       .references(() => waConversations.id, { onDelete: 'cascade' }),
@@ -524,6 +540,11 @@ export const waCalls = pgTable(
       .where(sql`${table.callId} is not null`),
     index('wa_calls_status_idx').on(table.status, table.startedAt),
     index('wa_calls_lead_idx').on(table.leadId, table.startedAt),
+    check('wa_calls_direction_check', sql`${table.direction} in ('in', 'out')`),
+    check(
+      'wa_calls_status_check',
+      sql`${table.status} in ('dialing', 'ringing', 'accepted', 'completed', 'rejected', 'missed', 'failed')`,
+    ),
   ],
 );
 

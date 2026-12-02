@@ -1,6 +1,13 @@
 import { bigint, index, integer, jsonb, pgTable, text, timestamp, uuid } from 'drizzle-orm/pg-core';
+import { tenants, WINGS_TENANT_ID } from './ads.js';
 import { employees } from './employees.js';
 import { leads } from './leads.js';
+
+const tenantId = () =>
+  uuid('tenant_id')
+    .notNull()
+    .default(WINGS_TENANT_ID)
+    .references(() => tenants.id);
 
 /**
  * Reuniões (docs/crm/reunioes-api.md): one row per meeting of a deal, with its
@@ -11,6 +18,7 @@ import { leads } from './leads.js';
 export const crmMeetings = pgTable(
   'crm_meetings',
   {
+    tenantId: tenantId(),
     id: uuid('id').primaryKey().defaultRandom(),
     leadId: uuid('lead_id')
       .notNull()
@@ -96,6 +104,7 @@ export const crmMeetings = pgTable(
 export const crmMeetingAnalysisRuns = pgTable(
   'crm_meeting_analysis_runs',
   {
+    tenantId: tenantId(),
     id: uuid('id').primaryKey().defaultRandom(),
     meetingId: uuid('meeting_id')
       .notNull()

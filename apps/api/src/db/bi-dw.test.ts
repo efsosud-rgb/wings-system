@@ -110,6 +110,16 @@ describe('BI dimensional model (schema dw)', () => {
     expect(rows.map((r) => r.relname).sort()).toEqual([...FACTS].sort());
   });
 
+  it('forces row level security on every table with a policy, the owner included', async () => {
+    const tables = [...FACTS, 'dim_marca', 'dim_lead'];
+    const { rows } = await client.query(
+      `select c.relname from pg_class c join pg_namespace n on n.oid = c.relnamespace
+        where n.nspname = 'dw' and c.relname = any($1) and c.relforcerowsecurity`,
+      [tables],
+    );
+    expect(rows.map((r) => r.relname).sort()).toEqual([...tables].sort());
+  });
+
   it('shows a plain role only its own tenant, everything with ver_todos, nothing without a setting', async () => {
     const sql = `select tenant_sk from dw.fato_midia_diaria order by data_sk, tenant_sk`;
     const own = await asReader<{ tenant_sk: number }>({ 'app.tenant_sk': String(ids[1]) }, sql);
