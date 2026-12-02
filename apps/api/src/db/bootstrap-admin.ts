@@ -95,43 +95,65 @@ async function main() {
     throw new Error('reference data missing — run db:seed first');
   }
 
-  const [created] = await db
-    .insert(employees)
-    .values({
-      fullName,
-      cpfEncrypted: cpfCrypto.encrypt(cpf),
-      cpfIndex: cpfCrypto.index(cpf),
-      birthDate: birthDate ?? '1970-01-01',
-      phone: phone || '00000000000',
-      email: email.toLowerCase(),
-      cargo,
-      sectorId: sector.id,
-      roleId: role.id,
-      admissionDate: new Date().toISOString().slice(0, 10),
-      status: 'active',
-      isSectorManager: false,
-    })
-    .returning({ id: employees.id });
+  // The hash is made before the transaction, so the connection is not held for
+  // as long as Argon2 takes.
+  const passwordHash = password ? await hashPassword(password) : null;
 
-  if (!created) throw new Error('failed to create employee');
+  // The employee row and what lets them log in land together. Failing in
+  // between would leave an active employee with no credential, and the next
+  // run refuses that address, so the administrator would have to clean it by
+  // hand in the database.
+  const created = await db.transaction(async (tx) => {
+    const [employee] = await tx
+      .insert(employees)
+      .values({
+        fullName,
+        cpfEncrypted: cpfCrypto.encrypt(cpf),
+        cpfIndex: cpfCrypto.index(cpf),
+        birthDate: birthDate ?? '1970-01-01',
+        phone: phone || '00000000000',
+        email: email.toLowerCase(),
+        cargo,
+        sectorId: sector.id,
+        roleId: role.id,
+        admissionDate: new Date().toISOString().slice(0, 10),
+        status: 'active',
+        isSectorManager: false,
+      })
+      .returning({ id: employees.id });
+    if (!employee) throw new Error('failed to create employee');
 
-  if (password) {
-    await db.insert(employeeCredentials).values({
-      employeeId: created.id,
-      passwordHash: await hashPassword(password),
-      passwordSetAt: new Date(),
-    });
+    if (passwordHash) {
+      await tx.insert(employeeCredentials).values({
+        employeeId: employee.id,
+        passwordHash,
+        passwordSetAt: new Date(),
+      });
+    }
+    return employee;
+  });
+
+  if (passwordHash) {
     await pool.end();
     console.warn(`admin master created: ${created.id}`);
     return;
   }
 
-  // Invite mode: no password is stored; the person sets their own.
+  // Invite mode: no password is stored; the person sets their own. The link is
+  // made after the row is committed: it is a credential with its own expiry,
+  // and can be made again later.
   const invite = await createInviteLink(db, { employeeId: created.id, baseUrl: baseUrl as string });
   await pool.end();
   console.warn(`admin master created: ${created.id}`);
+  if (!invite) {
+    console.warn('the invite could not be made; run db:invite-link --email <e>.');
+    process.exitCode = 1;
+    return;
+  }
+
   // The link is a credential: a container's output lands in its log, so it is
   // printed only when the operator asks for it on a terminal they control.
+  // Not printed, it is made again later by db:invite-link.
   if (!flag('print-link')) {
     console.warn(
       'invite created; nothing printed. Send it with db:invite-link --email <e> --send, or run that with --print-link in a terminal you control.',
@@ -142,7 +164,7 @@ async function main() {
   console.warn(
     'Link de definição de senha (uso único). É uma credencial: não deixe esta saída em log de container.',
   );
-  console.warn(invite?.link ?? '(falha ao gerar o link)');
+  console.warn(invite.link);
 }
 
 main().catch((error: unknown) => {

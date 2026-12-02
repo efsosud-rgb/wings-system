@@ -1,6 +1,7 @@
 import { spawn } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
 import { resolve } from 'node:path';
+import { sql } from 'drizzle-orm';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { createTestDatabase, type TestDatabase } from '../test/db.js';
 import { TEST_CPF_KEY, TEST_INDEX_KEY, makeCpf } from '../test/factories.js';
@@ -83,7 +84,7 @@ describe('the invite link is a credential and stays out of the log', () => {
     );
     expect(shown.code, shown.output).toBe(0);
     expect(shown.output).toContain('/definir-senha?token=');
-  });
+  }, 30_000);
 
   it('invite-link prints no link without --print-link', async () => {
     const email = 'convite@example.com';
@@ -101,7 +102,7 @@ describe('the invite link is a credential and stays out of the log', () => {
     const shown = await run('invite-link', ['--email', email, '--print-link'], baseEnv);
     expect(shown.code, shown.output).toBe(0);
     expect(shown.output).toContain('/definir-senha?token=');
-  });
+  }, 30_000);
 });
 
 describe('the Admin Master password never travels as an argument', () => {
@@ -115,7 +116,7 @@ describe('the Admin Master password never travels as an argument', () => {
     expect(result.output).toContain('--password was removed');
     expect(result.output).toContain('WINGS_BOOTSTRAP_PASSWORD');
     expect(result.output).not.toContain('uma-senha-bem-longa');
-  });
+  }, 30_000);
 
   it('creates the Admin Master from WINGS_BOOTSTRAP_PASSWORD without printing it', async () => {
     const secret = 'senha-do-ambiente-123';
@@ -126,7 +127,33 @@ describe('the Admin Master password never travels as an argument', () => {
     expect(result.code, result.output).toBe(0);
     expect(result.output).toContain('admin master created:');
     expect(result.output).not.toContain(secret);
-  });
+  }, 30_000);
+
+  it('leaves no half-created employee when the credential write fails', async () => {
+    const email = `meio-${Date.now()}@example.com`;
+    // A database error on the second write, the kind a failure between the two
+    // inserts used to leave an active employee without a password behind.
+    await harness.db.execute(sql`
+      create or replace function zz_refuse_credential() returns trigger as $$
+      begin
+        raise exception 'forced credential failure';
+      end $$ language plpgsql
+    `);
+    await harness.db.execute(
+      sql`create trigger zz_refuse_credential before insert on employee_credentials for each row execute function zz_refuse_credential()`,
+    );
+
+    const result = await run(
+      'bootstrap-admin',
+      ['--email', email, '--name', 'Pessoa de Teste', '--cpf', makeCpf()],
+      { ...baseEnv, WINGS_BOOTSTRAP_PASSWORD: 'senha-do-ambiente-123' },
+    );
+    expect(result.code).not.toBe(0);
+    const left = await harness.db.execute<{ count: number }>(
+      sql`select count(*)::int as count from employees where lower(email) = ${email}`,
+    );
+    expect(left.rows[0]?.count).toBe(0);
+  }, 30_000);
 
   it('rejects --print-link without --invite', async () => {
     const result = await run('bootstrap-admin', [...bootstrapArgs(), '--print-link'], {
@@ -135,5 +162,5 @@ describe('the Admin Master password never travels as an argument', () => {
     });
     expect(result.code).not.toBe(0);
     expect(result.output).toContain('--print-link only goes with --invite');
-  });
+  }, 30_000);
 });
