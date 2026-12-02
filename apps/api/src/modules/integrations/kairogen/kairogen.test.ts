@@ -220,6 +220,8 @@ describe('connecting by device flow', () => {
     const refused = await post('/integrations/kairogen/connect', admin.cookies);
     expect(refused.statusCode).toBe(502);
     expect(refused.json()).toMatchObject({ error: 'registration_refused' });
+    // The provider's own words (`access_denied`) do not reach the browser.
+    expect(refused.json<{ message: string }>().message).not.toContain('access_denied');
 
     fake = fakeKairogen({ refuseRegistration: true });
     const manual = await buildApp({
@@ -250,6 +252,8 @@ describe('connecting by authorization code with PKCE', () => {
     const admin = await sessionFor('admin_master');
     const device = await post('/integrations/kairogen/connect', admin.cookies);
     expect(device.json()).toMatchObject({ error: 'device_flow_refused' });
+    // Nor does the provider's `unauthorized_client` reach the browser.
+    expect(device.json<{ message: string }>().message).not.toContain('unauthorized_client');
 
     const started = statusOf(
       await post('/integrations/kairogen/connect', admin.cookies, { flow: 'code' }),

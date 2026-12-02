@@ -144,10 +144,8 @@ export async function registerClient(
     }),
   });
   if ((status !== 200 && status !== 201) || typeof body.client_id !== 'string') {
-    throw new OAuthError(
-      'registration_refused',
-      `O Kairogen recusou o registro do cliente (${status}${typeof body.error === 'string' ? `, ${body.error}` : ''}).`,
-    );
+    // The provider's own words stay out of the person's screen: status only.
+    throw new OAuthError('registration_refused', `O Kairogen recusou o registro do cliente.`);
   }
   return {
     clientId: body.client_id,
@@ -185,10 +183,7 @@ export async function startDeviceFlow(
     typeof body.user_code !== 'string' ||
     !verificationUri
   ) {
-    throw new OAuthError(
-      'device_flow_refused',
-      `O Kairogen recusou o fluxo por código (${status}${typeof body.error === 'string' ? `, ${body.error}` : ''}).`,
-    );
+    throw new OAuthError('device_flow_refused', 'O Kairogen recusou o fluxo por código.');
   }
   const expiresIn = typeof body.expires_in === 'number' ? body.expires_in : 600;
   return {
