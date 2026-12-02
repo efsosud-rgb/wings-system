@@ -162,6 +162,17 @@ export async function startConnection(
   input: { flow: 'device' | 'code'; employeeId: string },
 ): Promise<void> {
   const now = nowOf(deps);
+  const current = await row(deps.db);
+  // A working connection is not thrown away by a click: the working tokens would
+  // stop answering until the new flow finished or expired.
+  if (current?.state === 'connected') {
+    throw new OAuthError(
+      'already_connected',
+      'A conta já está conectada. Desconecte antes de conectar de novo.',
+    );
+  }
+  // Tokens left by an abandoned flow are not kept as a second, unusable copy.
+  if (current && (current.accessTokenEnc || current.refreshTokenEnc)) await disconnect(deps);
   const { server, client } = await ensureClient(deps, await row(deps.db), now);
 
   let pending: StoredPending;

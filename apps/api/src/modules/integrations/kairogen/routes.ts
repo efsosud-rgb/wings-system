@@ -77,7 +77,9 @@ export const kairogenRoutes: FastifyPluginAsync = async (app) => {
           ip: request.ip,
           metadata: { flow: body.data.flow, reason: error.code },
         });
-        return reply.status(502).send({ error: error.code, message: error.message });
+        return reply
+          .status(error.code === 'already_connected' ? 409 : 502)
+          .send({ error: error.code, message: error.message });
       }
       await writeAudit(db, {
         actorEmployeeId: employeeId,

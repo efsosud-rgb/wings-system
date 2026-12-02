@@ -18,6 +18,7 @@ const DEVICE_GRANT = 'urn:ietf:params:oauth:grant-type:device_code';
 export type OAuthErrorCode =
   | 'discovery_failed'
   | 'registration_refused'
+  | 'already_connected'
   | 'device_flow_refused'
   | 'authorization_pending'
   | 'slow_down'

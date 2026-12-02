@@ -160,6 +160,40 @@ describe('connecting by device flow', () => {
     ]);
   });
 
+  it('refuses a second flow over a working connection, and keeps the tokens serving', async () => {
+    const admin = await connect();
+    const again = await post('/integrations/kairogen/connect', admin.cookies);
+    expect(again.statusCode).toBe(409);
+    expect(again.json()).toMatchObject({ error: 'already_connected' });
+    expect((await stored())?.state).toBe('connected');
+
+    // The connection still works: a click did not take the token away from media.
+    const deps = kairogenDepsOf({
+      db,
+      env: env({ INTEGRATIONS_ENCRYPTION_KEY: KEY }),
+      kairogenFetch: transport,
+    });
+    if (!deps) throw new Error('expected deps');
+    expect(creditsFrom(await callKairogen(deps, 'get_credits'), new Date()).balance).toBe(120);
+  });
+
+  it('forgets tokens left by an abandoned flow before starting a new one', async () => {
+    const admin = await sessionFor('admin_master');
+    const box = createSecretBox(KEY);
+    await db.insert(integrationConnections).values({
+      provider: 'kairogen',
+      state: 'disconnected',
+      accessTokenEnc: box.seal('old-access'),
+      refreshTokenEnc: box.seal('old-refresh'),
+    });
+
+    await post('/integrations/kairogen/connect', admin.cookies);
+    const row = await stored();
+    expect(row?.state).toBe('pending');
+    expect(row?.accessTokenEnc).toBeNull();
+    expect(row?.refreshTokenEnc).toBeNull();
+  });
+
   it('slows down when told to, and gives up when the person says no', async () => {
     const admin = await sessionFor('admin_master');
     await post('/integrations/kairogen/connect', admin.cookies);
