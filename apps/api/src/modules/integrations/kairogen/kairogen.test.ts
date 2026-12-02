@@ -2,7 +2,7 @@ import { randomBytes } from 'node:crypto';
 import { SESSION_COOKIE, type KairogenStatus } from '@wings/shared';
 import { and, eq } from 'drizzle-orm';
 import type { FastifyInstance } from 'fastify';
-import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { buildApp } from '../../../app.js';
 import type { Database } from '../../../db/client.js';
 import { auditLog, integrationConnections } from '../../../db/schema/index.js';
@@ -19,6 +19,7 @@ import { callKairogen, creditsFrom, kairogenDepsOf } from './service.js';
  */
 
 const KEY = randomBytes(32).toString('base64');
+const box = createSecretBox(KEY);
 let harness: TestDatabase;
 let db: Database;
 let app: FastifyInstance;
@@ -179,7 +180,6 @@ describe('connecting by device flow', () => {
 
   it('forgets tokens left by an abandoned flow before starting a new one', async () => {
     const admin = await sessionFor('admin_master');
-    const box = createSecretBox(KEY);
     await db.insert(integrationConnections).values({
       provider: 'kairogen',
       state: 'disconnected',
@@ -192,6 +192,50 @@ describe('connecting by device flow', () => {
     expect(row?.state).toBe('pending');
     expect(row?.accessTokenEnc).toBeNull();
     expect(row?.refreshTokenEnc).toBeNull();
+  });
+
+  it('settles on one client id when two first clicks are truly simultaneous', async () => {
+    fake = fakeKairogen({ registrationDelayMs: 100 });
+    const admin = await sessionFor('admin_master');
+    const both = await Promise.all([
+      post('/integrations/kairogen/connect', admin.cookies),
+      post('/integrations/kairogen/connect', admin.cookies),
+    ]);
+    expect(both.map((response) => response.statusCode)).toEqual([200, 200]);
+    const row = await stored();
+    expect(fake.state.clients.size).toBe(2);
+    expect(fake.state.clients.has(row?.clientId ?? '')).toBe(true);
+    const deviceIds = fake.calls
+      .filter((call) => call.url.endsWith('/oauth/device_authorization'))
+      .map((call) => new URLSearchParams(call.body).get('client_id'));
+    expect(deviceIds).toHaveLength(2);
+    expect(deviceIds.every((id) => id === row?.clientId)).toBe(true);
+  });
+
+  it('keeps the first client id when another registration lands while this one is running', async () => {
+    fake = fakeKairogen({ registrationDelayMs: 200 });
+    const admin = await sessionFor('admin_master');
+    const connecting = post('/integrations/kairogen/connect', admin.cookies);
+
+    // The other click wins the row while this one is still at Kairogen registering.
+    await vi.waitFor(() =>
+      expect(fake.calls.some((call) => call.url.endsWith('/oauth/register'))).toBe(true),
+    );
+    // Stored in another transaction that also wrote more than the client id: a
+    // "set only the client id" upsert would leave that other column behind.
+    await db
+      .update(integrationConnections)
+      .set({ clientId: 'client-first', scopes: ['kairogen:read'] })
+      .where(eq(integrationConnections.provider, 'kairogen'));
+
+    expect((await connecting).statusCode).toBe(200);
+    const row = await stored();
+    expect(fake.state.clients.size).toBe(1);
+    // The losing registration did not overwrite the row.
+    expect(row?.clientId).toBe('client-first');
+    expect(row?.scopes).toEqual(['kairogen:read']);
+    const device = fake.calls.find((call) => call.url.endsWith('/oauth/device_authorization'));
+    expect(new URLSearchParams(device?.body).get('client_id')).toBe('client-first');
   });
 
   it('slows down when told to, and gives up when the person says no', async () => {
@@ -322,7 +366,6 @@ describe('tokens at rest and in transit', () => {
     const everything = JSON.stringify(row);
     expect(everything).not.toContain(accessToken);
     expect(everything).not.toContain(refreshToken);
-    const box = createSecretBox(KEY);
     expect(box.open(row?.accessTokenEnc ?? '')).toBe(accessToken);
     expect(box.open(row?.refreshTokenEnc ?? '')).toBe(refreshToken);
     // Another key opens nothing.

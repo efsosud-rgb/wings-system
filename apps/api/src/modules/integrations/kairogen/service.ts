@@ -10,7 +10,7 @@ import {
   type KairogenTool,
   type KairogenToolName,
 } from '@wings/shared';
-import { eq, sql } from 'drizzle-orm';
+import { and, eq, isNull, sql } from 'drizzle-orm';
 import type { Database } from '../../../db/client.js';
 import { employees, integrationConnections } from '../../../db/schema/index.js';
 import { McpClient, McpError, type McpToolResult } from '../../../lib/mcp-client/index.js';
@@ -96,7 +96,9 @@ async function row(db: Database): Promise<Row | null> {
   return found ?? null;
 }
 
-async function upsert(db: Database, values: Partial<Row>, now: Date): Promise<void> {
+type Tx = Parameters<Parameters<Database['transaction']>[0]>[0];
+
+async function upsert(db: Database | Tx, values: Partial<Row>, now: Date): Promise<void> {
   await db
     .insert(integrationConnections)
     .values({ provider: PROVIDER, ...values, updatedAt: now })
@@ -141,16 +143,34 @@ async function ensureClient(deps: KairogenDeps, stored: Row | null, now: Date) {
   }
   if (stored?.clientId) return { server, client: clientOf(deps, stored) };
 
+  // The row exists before the registration, so two first clicks both find it and
+  // only the first client id stored wins; the device code of the other flow is
+  // never sent with a client id the row no longer holds.
+  await deps.db
+    .insert(integrationConnections)
+    .values({ provider: PROVIDER, updatedAt: now })
+    .onConflictDoNothing({
+      target: [integrationConnections.tenantId, integrationConnections.provider],
+    });
   const registered = await registerClient(deps.fetch, server, deps.redirectUri);
-  await upsert(
-    deps.db,
-    {
-      clientId: registered.clientId,
-      clientSecretEnc: registered.clientSecret ? deps.box.seal(registered.clientSecret) : null,
-    },
-    now,
-  );
-  return { server, client: registered };
+  const sealed = registered.clientSecret ? deps.box.seal(registered.clientSecret) : null;
+  const [claimed] = await deps.db
+    .update(integrationConnections)
+    .set({ clientId: registered.clientId, clientSecretEnc: sealed, updatedAt: now })
+    .where(
+      and(eq(integrationConnections.provider, PROVIDER), isNull(integrationConnections.clientId)),
+    )
+    .returning();
+  if (claimed?.clientId) {
+    return {
+      server,
+      client: { clientId: claimed.clientId, clientSecret: registered.clientSecret },
+    };
+  }
+  // Another click stored its id while this one was registering: use that one.
+  const settled = await row(deps.db);
+  if (!settled?.clientId) throw new OAuthError('registration_refused', 'Cliente não registrado.');
+  return { server, client: clientOf(deps, settled) };
 }
 
 /**

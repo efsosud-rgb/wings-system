@@ -39,6 +39,8 @@ export interface FakeKairogenOptions {
   pollsUntilDone?: number;
   /** Generations end in failure. */
   failGenerations?: boolean;
+  /** Registration takes this long, so two clicks at once meet before either stored its id. */
+  registrationDelayMs?: number;
 }
 
 export interface FakeGeneration {
@@ -601,6 +603,9 @@ export function fakeKairogen(options: FakeKairogenOptions = {}) {
     }
     if (url === 'https://api.kairogen.ai/oauth/register') {
       if (options.refuseRegistration) return json(403, { error: 'access_denied' });
+      if (options.registrationDelayMs) {
+        await new Promise((resolve) => setTimeout(resolve, options.registrationDelayMs));
+      }
       const clientId = `client_${randomBytes(6).toString('hex')}`;
       state.clients.add(clientId);
       return json(201, { client_id: clientId, token_endpoint_auth_method: 'none' });
@@ -686,6 +691,10 @@ export function fakeKairogen(options: FakeKairogenOptions = {}) {
     /** The person typed the code at Kairogen and said yes (or no). */
     decideDevice(decision: 'approved' | 'denied' | 'expired') {
       for (const deviceCode of state.devices.keys()) state.devices.set(deviceCode, decision);
+    },
+    /** Puts the saved device code (ours, not the fake's word) at a decision, for one flow. */
+    decideDeviceCode(deviceCode: string, decision: 'approved' | 'denied' | 'expired') {
+      state.devices.set(deviceCode, decision);
     },
     /** Every access token stops working, as after a revocation on Kairogen's side. */
     expireAccessTokens() {
