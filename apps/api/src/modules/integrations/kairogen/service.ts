@@ -255,19 +255,26 @@ async function finishConnection(
 export type PollOutcome =
   'connected' | 'pending' | 'too_soon' | 'expired' | 'denied' | 'nothing_pending';
 
-/** One check of the token endpoint, never sooner than the server asked. */
-export async function pollConnection(deps: KairogenDeps): Promise<PollOutcome> {
+/**
+ * One check of the token endpoint, never sooner than the server asked.
+ * `startedBy` is who began the flow, so the audit records the same person the card does.
+ */
+export async function pollConnection(
+  deps: KairogenDeps,
+): Promise<{ outcome: PollOutcome; startedBy: string | null }> {
   const now = nowOf(deps);
   const stored = await row(deps.db);
   const pending = stored?.pending as StoredPending | null | undefined;
   if (!stored || stored.state !== 'pending' || !pending || pending.flow !== 'device') {
-    return 'nothing_pending';
+    return { outcome: 'nothing_pending', startedBy: null };
   }
   if (new Date(pending.expiresAt) <= now) {
     await upsert(deps.db, { state: 'disconnected', pending: null, lastError: 'expired' }, now);
-    return 'expired';
+    return { outcome: 'expired', startedBy: pending.startedBy };
   }
-  if (pending.nextPollAt && new Date(pending.nextPollAt) > now) return 'too_soon';
+  if (pending.nextPollAt && new Date(pending.nextPollAt) > now) {
+    return { outcome: 'too_soon', startedBy: pending.startedBy };
+  }
 
   const server = await discover(deps.fetch);
   try {
@@ -279,7 +286,7 @@ export async function pollConnection(deps: KairogenDeps): Promise<PollOutcome> {
       now,
     );
     await finishConnection(deps, tokens, pending.startedBy, now);
-    return 'connected';
+    return { outcome: 'connected', startedBy: pending.startedBy };
   } catch (error) {
     if (!(error instanceof OAuthError)) throw error;
     if (error.code === 'authorization_pending' || error.code === 'slow_down') {
@@ -296,19 +303,22 @@ export async function pollConnection(deps: KairogenDeps): Promise<PollOutcome> {
         },
         now,
       );
-      return 'pending';
+      return { outcome: 'pending', startedBy: pending.startedBy };
     }
     const outcome = error.code === 'denied' ? 'denied' : 'expired';
     await upsert(deps.db, { state: 'disconnected', pending: null, lastError: outcome }, now);
-    return outcome;
+    return { outcome, startedBy: pending.startedBy };
   }
 }
 
-/** The browser came back from Kairogen with a code. */
+/**
+ * The browser came back from Kairogen with a code. Answers who started the flow,
+ * so the audit names the same person the card's `connectedBy` does.
+ */
 export async function completeCodeFlow(
   deps: KairogenDeps,
   input: { code: string; state: string; issuer?: string },
-): Promise<void> {
+): Promise<string> {
   const now = nowOf(deps);
   const stored = await row(deps.db);
   const pending = stored?.pending as StoredPending | null | undefined;
@@ -340,6 +350,7 @@ export async function completeCodeFlow(
       now,
     );
     await finishConnection(deps, tokens, pending.startedBy, now);
+    return pending.startedBy;
   } catch (error) {
     await upsert(
       deps.db,

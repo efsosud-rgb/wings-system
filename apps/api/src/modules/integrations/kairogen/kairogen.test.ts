@@ -11,7 +11,7 @@ import { createSecretBox } from '../../../lib/secret-box.js';
 import { createTestDatabase, type TestDatabase } from '../../../test/db.js';
 import { createEmployee, TEST_CPF_KEY, TEST_INDEX_KEY } from '../../../test/factories.js';
 import { fakeKairogen } from './fake-kairogen.js';
-import { callKairogen, creditsFrom, kairogenDepsOf } from './service.js';
+import { callKairogen, creditsFrom, kairogenDepsOf, pollConnection } from './service.js';
 
 /**
  * Connecting the system to Kairogen, against a simulated authorization server
@@ -176,6 +176,46 @@ describe('connecting by device flow', () => {
     });
     if (!deps) throw new Error('expected deps');
     expect(creditsFrom(await callKairogen(deps, 'get_credits'), new Date()).balance).toBe(120);
+  });
+
+  it('records the person who started the flow when someone else finishes it', async () => {
+    const starter = await sessionFor('admin_master');
+    const finisher = await sessionFor('admin_master');
+    await post('/integrations/kairogen/connect', starter.cookies);
+    fake.decideDevice('approved');
+    await skipInterval();
+
+    const deps = kairogenDepsOf({
+      db,
+      env: env({ INTEGRATIONS_ENCRYPTION_KEY: KEY }),
+      kairogenFetch: transport,
+    });
+    if (!deps) throw new Error('expected deps');
+    expect(await pollConnection(deps)).toEqual({
+      outcome: 'connected',
+      startedBy: starter.employeeId,
+    });
+
+    // The code flow names the starter too, whoever the browser comes back as.
+    fake = fakeKairogen({ refuseDeviceFlow: true });
+    await post('/integrations/kairogen/disconnect', finisher.cookies);
+    await post('/integrations/kairogen/connect', starter.cookies, { flow: 'code' });
+    const row = await stored();
+    const authorizationUrl = (row?.pending as { authorizationUrl: string }).authorizationUrl;
+    const approved = fake.approveCode(authorizationUrl);
+    const back = await app.inject({
+      url: `/integrations/kairogen/callback?code=${approved.code}&state=${approved.state}&iss=https://api.kairogen.ai`,
+      cookies: finisher.cookies,
+    });
+    expect(back.statusCode).toBe(302);
+    const connected = await db
+      .select({ actorEmployeeId: auditLog.actorEmployeeId, metadata: auditLog.metadata })
+      .from(auditLog)
+      .where(eq(auditLog.action, 'integrations.kairogen_connected'))
+      .orderBy(auditLog.at);
+    const last = connected.at(-1);
+    expect(last?.actorEmployeeId).toBe(starter.employeeId);
+    expect(last?.metadata).toMatchObject({ flow: 'code', finishedBy: finisher.employeeId });
   });
 
   it('forgets tokens left by an abandoned flow before starting a new one', async () => {
