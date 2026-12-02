@@ -72,8 +72,16 @@ async function main() {
   }
 
   await pool.end();
+  // The link is a credential. A container's output is kept in its log, read by
+  // more people than the operator, so it is printed only when asked for.
+  if (!flag('print-link')) {
+    console.warn(
+      `convite criado; expira em ${invite.expiresAt.toISOString()} — nada impresso. Use --send (e-mail) ou --print-link num terminal que você controla.`,
+    );
+    return;
+  }
   console.warn(
-    `Link de definição de senha (uso único, expira em ${invite.expiresAt.toISOString()}):`,
+    'Link de definição de senha (uso único). É uma credencial: não deixe esta saída em log de container.',
   );
   console.warn(invite.link);
 }

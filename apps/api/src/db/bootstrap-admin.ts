@@ -113,9 +113,17 @@ async function main() {
   const invite = await createInviteLink(db, { employeeId: created.id, baseUrl: baseUrl as string });
   await pool.end();
   console.warn(`admin master created: ${created.id}`);
+  // The link is a credential: a container's output lands in its log, so it is
+  // printed only when the operator asks for it on a terminal they control.
+  if (!flag('print-link')) {
+    console.warn(
+      'invite created; nothing printed. Send it with db:invite-link --email <e> --send, or run that with --print-link in a terminal you control.',
+    );
+    return;
+  }
   console.warn('');
   console.warn(
-    `Link de definição de senha (uso único, expira ${invite?.expiresAt.toISOString()}):`,
+    'Link de definição de senha (uso único). É uma credencial: não deixe esta saída em log de container.',
   );
   console.warn(invite?.link ?? '(falha ao gerar o link)');
 }
