@@ -369,6 +369,14 @@ describe('connecting by authorization code with PKCE', () => {
     });
     expect(wrongIssuer.headers.location).toContain('kairogen=erro');
 
+    // `iss` is not optional: Kairogen always sends it, so a missing one is refused.
+    const withoutIssuer = await app.inject({
+      url: `/integrations/kairogen/callback?code=${approved.code}&state=${approved.state}`,
+      cookies: admin.cookies,
+    });
+    expect(withoutIssuer.headers.location).toContain('kairogen=erro');
+    expect((await stored())?.state).toBe('pending');
+
     const back = await app.inject({
       url: `/integrations/kairogen/callback?code=${approved.code}&state=${approved.state}&iss=https://api.kairogen.ai`,
       cookies: admin.cookies,

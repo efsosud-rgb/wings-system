@@ -330,7 +330,9 @@ export async function completeCodeFlow(
   if (pending.state === null || input.state !== pending.state) {
     throw new OAuthError('invalid_grant', 'A resposta não corresponde ao pedido feito.');
   }
-  if (input.issuer !== undefined && input.issuer !== server.issuer) {
+  // Kairogen always sends `iss` (`authorization_response_iss_parameter_supported`),
+  // so a missing one means the answer was not from it, or was stripped on the way.
+  if (input.issuer === undefined || input.issuer !== server.issuer) {
     throw new OAuthError('invalid_grant', 'A resposta veio de outro servidor.');
   }
   if (new Date(pending.expiresAt) <= now) {
