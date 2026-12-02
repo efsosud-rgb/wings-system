@@ -86,8 +86,8 @@ node dist/db/bootstrap-admin.js --email <e-mail> --name "<nome>" \
   pelo link (7 dias, uso único). O link só é impresso com `--print-link`, e só
   num terminal que o operador controla: a saída de um contêiner fica no log
   dele, e o link é a credencial que define a senha. Sem `--print-link`, ele é
-  refeito depois com `db:invite-link --email <e> --send` (ou `--print-link`, no
-  terminal).
+  refeito depois com `node dist/db/invite-link.js --email <e> --send` (ou
+  `--print-link`, no terminal).
 - **Senha escolhida na hora** vem de `WINGS_BOOTSTRAP_PASSWORD` (12 caracteres
   ou mais), nunca de um argumento: argumento aparece em `ps`, no histórico do
   shell e no log do job. `--password` é recusado com essa explicação.

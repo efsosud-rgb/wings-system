@@ -152,17 +152,17 @@ async function main() {
   await pool.end();
   console.warn(`admin master created: ${created.id}`);
   if (!invite) {
-    console.warn('the invite could not be made; run db:invite-link --email <e>.');
+    console.warn('the invite could not be made; run node dist/db/invite-link.js --email <e>.');
     process.exitCode = 1;
     return;
   }
 
   // The link is a credential: a container's output lands in its log, so it is
   // printed only when the operator asks for it on a terminal they control.
-  // Not printed, it is made again later by db:invite-link.
+  // Not printed, it is made again later by db/invite-link.ts.
   if (!flag('print-link')) {
     console.warn(
-      'invite created; nothing printed. Send it with db:invite-link --email <e> --send, or run that with --print-link in a terminal you control.',
+      'invite created; nothing printed. Send it with node dist/db/invite-link.js --email <e> --send, or run that with --print-link in a terminal you control.',
     );
     return;
   }
