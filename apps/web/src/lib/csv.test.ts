@@ -14,6 +14,20 @@ describe('CSV for a Brazilian spreadsheet', () => {
     );
   });
 
+  it('does not let a text cell start a formula', () => {
+    // A campanha, anúncio or público name is written by whoever creates it.
+    for (const value of ['=HYPERLINK("http://evil.example")', '+1+1', '-2+3', '@SUM(A1:A2)']) {
+      const cell = toCsv(['Nome'], [[value]]).split('\r\n')[1]!;
+      expect(cell.startsWith(`'${value[0]}`) || cell.startsWith(`"'${value[0]}`)).toBe(true);
+    }
+    expect(toCsv(['A'], [['\tcmd']])).toBe("A\r\n'\tcmd");
+    expect(toCsv(['A'], [['\rcmd']])).toBe('A\r\n"\'\rcmd"');
+  });
+
+  it('leaves a negative number a number', () => {
+    expect(toCsv(['Margem'], [[-45.5]])).toBe('Margem\r\n-45,5');
+  });
+
   it('leaves an unknowable figure empty, never zero', () => {
     expect(toCsv(['CPL'], [[reais(null)]])).toBe('CPL\r\n');
     expect(reais(4871)).toBe(48.71);

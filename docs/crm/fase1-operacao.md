@@ -122,7 +122,7 @@ Mudar a etapa dentro do Funil **não** escreve no RD nesta fase.
 
 ## Lote de importação e como desfazer
 
-Cada `leads-import-rd --apply` recebe um lote (`rd-crm-AAAAMMDDTHHMMZ`, impresso
+Cada `leads-import-rd --apply` recebe um lote (`rd-crm-AAAAMMDDTHHMMSSZ-xxxxxx`, impresso
 no início e gravado na auditoria `leads.import_rd`); o seguimento por hora usa
 `rd-crm-sync-…`. Leads **criados** pelo lote levam `leads.import_batch_id`;
 leads que **já existiam** e foram tocados ganham um evento `rd.import_batch` com
