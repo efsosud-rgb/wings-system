@@ -104,7 +104,7 @@ export const clientProjectStatusHistory = pgTable(
     id: bigserial('id', { mode: 'bigint' }).primaryKey(),
     projectId: uuid('project_id')
       .notNull()
-      .references(() => clientProjects.id, { onDelete: 'cascade' }),
+      .references(() => clientProjects.id, { onDelete: 'restrict' }),
     fromStatus: clientProjectStatusEnum('from_status'),
     toStatus: clientProjectStatusEnum('to_status').notNull(),
     reason: text('reason'),
