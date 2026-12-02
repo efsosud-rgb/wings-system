@@ -14,8 +14,13 @@ import { employeeCredentials, employees, roles, sectors } from './schema/index.j
  *   node dist/db/bootstrap-admin.js --email a@b.com --name "Nome" \
  *     --cpf 000.000.000-00 --phone 11999999999 --birth-date 1980-05-20 --invite
  *
- * Or with a password chosen up front:
- *   ... --password 'senha-bem-longa'
+ * The invite link is printed only when asked for with `--print-link`, and that
+ * way is for a terminal the operator controls: a container's output is kept in
+ * its log, and the link is the credential that sets the password.
+ *
+ * A password chosen up front comes from `WINGS_BOOTSTRAP_PASSWORD` (never from
+ * an argument: arguments show up in `ps`, the shell history and job logs):
+ *   WINGS_BOOTSTRAP_PASSWORD='senha-bem-longa' node dist/db/bootstrap-admin.js ...
  *
  * Refuses to touch an existing employee, so re-running is safe.
  */
@@ -33,19 +38,31 @@ async function main() {
   const email = arg('email');
   const fullName = arg('name');
   const cpf = arg('cpf');
-  const password = arg('password');
+  const password = process.env.WINGS_BOOTSTRAP_PASSWORD || undefined;
   const useInvite = flag('invite');
   const phone = (arg('phone') ?? '').replace(/\D/g, '');
   const birthDate = arg('birth-date');
   const cargo = arg('cargo') ?? 'Administrador do Sistema';
 
-  if (!email || !fullName || !cpf) {
+  if (arg('password') !== undefined) {
     throw new Error(
-      'usage: --email <e> --name <n> --cpf <c> [--phone <p>] [--birth-date YYYY-MM-DD] [--cargo <c>] (--invite | --password <p>)',
+      '--password was removed: a password in an argument is visible to `ps`, the shell history and job logs. Use --invite, or set WINGS_BOOTSTRAP_PASSWORD.',
     );
   }
-  if (!useInvite && !password) throw new Error('pass either --invite or --password');
-  if (password && password.length < 12) throw new Error('password must be at least 12 characters');
+  if (!email || !fullName || !cpf) {
+    throw new Error(
+      'usage: --email <e> --name <n> --cpf <c> [--phone <p>] [--birth-date YYYY-MM-DD] [--cargo <c>] (--invite | WINGS_BOOTSTRAP_PASSWORD=<p>)',
+    );
+  }
+  if (!useInvite && !password) {
+    throw new Error('pass either --invite or WINGS_BOOTSTRAP_PASSWORD');
+  }
+  if (flag('print-link') && !useInvite) {
+    throw new Error('--print-link only goes with --invite');
+  }
+  if (password && password.length < 12) {
+    throw new Error('WINGS_BOOTSTRAP_PASSWORD must be at least 12 characters');
+  }
   if (!isValidCpf(cpf)) throw new Error('CPF inválido');
   if (phone && phone.length !== 10 && phone.length !== 11) throw new Error('telefone inválido');
   if (birthDate && !/^\d{4}-\d{2}-\d{2}$/.test(birthDate)) {

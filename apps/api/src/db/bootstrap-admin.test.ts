@@ -103,3 +103,37 @@ describe('the invite link is a credential and stays out of the log', () => {
     expect(shown.output).toContain('/definir-senha?token=');
   });
 });
+
+describe('the Admin Master password never travels as an argument', () => {
+  it('refuses --password, and the password does not come back in the error', async () => {
+    const result = await run(
+      'bootstrap-admin',
+      [...bootstrapArgs(), '--password', 'uma-senha-bem-longa'],
+      baseEnv,
+    );
+    expect(result.code).not.toBe(0);
+    expect(result.output).toContain('--password was removed');
+    expect(result.output).toContain('WINGS_BOOTSTRAP_PASSWORD');
+    expect(result.output).not.toContain('uma-senha-bem-longa');
+  });
+
+  it('creates the Admin Master from WINGS_BOOTSTRAP_PASSWORD without printing it', async () => {
+    const secret = 'senha-do-ambiente-123';
+    const result = await run('bootstrap-admin', bootstrapArgs(), {
+      ...baseEnv,
+      WINGS_BOOTSTRAP_PASSWORD: secret,
+    });
+    expect(result.code, result.output).toBe(0);
+    expect(result.output).toContain('admin master created:');
+    expect(result.output).not.toContain(secret);
+  });
+
+  it('rejects --print-link without --invite', async () => {
+    const result = await run('bootstrap-admin', [...bootstrapArgs(), '--print-link'], {
+      ...baseEnv,
+      WINGS_BOOTSTRAP_PASSWORD: 'senha-do-ambiente-123',
+    });
+    expect(result.code).not.toBe(0);
+    expect(result.output).toContain('--print-link only goes with --invite');
+  });
+});
