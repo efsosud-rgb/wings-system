@@ -37,15 +37,24 @@ import {
  * work schedule. Idempotent — safe to re-run after every deploy.
  */
 /** Landing pages of client brands known on 2026-09-28 (the last six confirmed by Eric the same day); more are added in Integrações. */
-const EXPANSION_LANDING_PAGES = [
-  { identifier: 'lp-calcadao-do-frango', brand: 'Calçadão do Frango' },
-  { identifier: 'casal-do-churros', brand: 'Casal dos Churros' },
-  { identifier: 'lp-mister-russo', brand: 'Mister Russo' },
-  { identifier: 'calcadao-do-frango', brand: 'Calçadão do Frango' },
-  { identifier: 'acai-da-fila', brand: 'Açaí da Fila' },
-  { identifier: 'grupo-forte-fenix', brand: 'Grupo Forte Fênix' },
-  { identifier: 'rio-acai-gourmet', brand: 'Rio Açaí Gourmet' },
-  { identifier: 'ginteco', brand: 'Ginteco' },
+export const EXPANSION_LANDING_PAGES: {
+  identifier: string;
+  brand: string;
+  /**
+   * Makes an RD CRM deal from this page's conversions. A page without it makes
+   * none: RD's own automation may already make the deal (Eric, 01/10), and a
+   * duplicate costs a lead, an owner and a sale. A page turns it on on purpose.
+   */
+  rdDealIntake?: boolean;
+}[] = [
+  { identifier: 'lp-calcadao-do-frango', brand: 'Calçadão do Frango', rdDealIntake: true },
+  { identifier: 'casal-do-churros', brand: 'Casal dos Churros', rdDealIntake: true },
+  { identifier: 'lp-mister-russo', brand: 'Mister Russo', rdDealIntake: true },
+  { identifier: 'calcadao-do-frango', brand: 'Calçadão do Frango', rdDealIntake: true },
+  { identifier: 'acai-da-fila', brand: 'Açaí da Fila', rdDealIntake: true },
+  { identifier: 'grupo-forte-fenix', brand: 'Grupo Forte Fênix', rdDealIntake: true },
+  { identifier: 'rio-acai-gourmet', brand: 'Rio Açaí Gourmet', rdDealIntake: true },
+  { identifier: 'ginteco', brand: 'Ginteco', rdDealIntake: true },
   // RD pages without a rule, found by the landing-page audit of 2026-10-01
   // (docs/analise/landing-pages-auditoria-2026-10-01.md): Mister Russo's form
   // uses the slug, while `lp-mister-russo` is only its WhatsApp balloon. They
@@ -425,7 +434,7 @@ export async function seed(db: Database, options: SeedOptions = {}): Promise<voi
         pipeline: 'expansao',
         brand: page.brand,
         clientId: clientByBrand.get(brandKey(page.brand)) ?? null,
-        rdDealIntake: 'rdDealIntake' in page ? page.rdDealIntake : true,
+        rdDealIntake: page.rdDealIntake ?? false,
       })
       .onConflictDoNothing();
   }

@@ -11,7 +11,7 @@ import {
   rolePermissions,
   roles,
 } from './schema/index.js';
-import { FALE_COM_A_WINGS, seed } from './seed.js';
+import { EXPANSION_LANDING_PAGES, FALE_COM_A_WINGS, seed } from './seed.js';
 
 let harness: TestDatabase;
 
@@ -119,6 +119,38 @@ describe('seed: "Fale com a Wings"', () => {
     expect((await wingsSiteLinks()).map((link) => link.phone).sort()).toEqual([
       '5521988880000',
       '5521999990000',
+    ]);
+  });
+});
+
+describe('seed: a new Expansão page makes no RD deal until it is marked', () => {
+  it('gives a page added without rdDealIntake the value false', async () => {
+    // A page added without the flag is the case the old default got wrong: RD's
+    // own automation may already make the deal, and a duplicate costs a lead.
+    const added = { identifier: 'zz-nova-sem-marca', brand: 'Marca Nova' };
+    EXPANSION_LANDING_PAGES.push(added);
+    try {
+      await seed(harness.db);
+      const row = await harness.db.query.leadSourceRules.findFirst({
+        where: eq(leadSourceRules.pattern, added.identifier),
+      });
+      expect(row?.rdDealIntake).toBe(false);
+    } finally {
+      EXPANSION_LANDING_PAGES.pop();
+    }
+  }, 30_000);
+
+  it('keeps the eight pages that made deals before marked on', async () => {
+    const on = EXPANSION_LANDING_PAGES.filter((page) => page.rdDealIntake === true);
+    expect(on.map((page) => page.identifier).sort()).toEqual([
+      'acai-da-fila',
+      'calcadao-do-frango',
+      'casal-do-churros',
+      'ginteco',
+      'grupo-forte-fenix',
+      'lp-calcadao-do-frango',
+      'lp-mister-russo',
+      'rio-acai-gourmet',
     ]);
   });
 });
