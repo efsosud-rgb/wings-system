@@ -419,12 +419,23 @@ export async function seed(db: Database, options: SeedOptions = {}): Promise<voi
   // client, the brand and the funnel). Insert-only: a person may deactivate,
   // re-point or rename one later and the next deploy must not undo it. A new
   // rule is tied to its brand's client when the register already has one.
-  const clientByBrand = new Map(
-    (await db.select({ id: clients.id, name: clients.name }).from(clients)).map((client) => [
-      brandKey(client.name),
-      client.id,
-    ]),
-  );
+  // Two clients may collapse to one brand key ("Casa da Dona" and "Casa Dona").
+  // Picking one of them would tie the page's rule to the wrong client in
+  // silence, so a key the pages need with more than one client stops the load.
+  // Ids only: a client's name does not go into an error that lands in a log.
+  const neededBrands = new Set(EXPANSION_LANDING_PAGES.map((page) => brandKey(page.brand)));
+  const clientByBrand = new Map<string, string>();
+  for (const client of await db.select({ id: clients.id, name: clients.name }).from(clients)) {
+    const key = brandKey(client.name);
+    if (!neededBrands.has(key)) continue;
+    const known = clientByBrand.get(key);
+    if (known && known !== client.id) {
+      throw new Error(
+        `two clients share one brand key (${known}, ${client.id}); a landing page cannot pick one — fix the register before seeding`,
+      );
+    }
+    clientByBrand.set(key, client.id);
+  }
   for (const page of EXPANSION_LANDING_PAGES) {
     await db
       .insert(leadSourceRules)

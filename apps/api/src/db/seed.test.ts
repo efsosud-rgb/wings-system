@@ -1,11 +1,12 @@
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { isTrackingCode, siteFormSpecSchema, WINGS_CLIENT_ID } from '@wings/shared';
-import { and, eq } from 'drizzle-orm';
+import { and, eq, inArray } from 'drizzle-orm';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { createTestDatabase, type TestDatabase } from '../test/db.js';
 import {
   auditLog,
+  clients,
   leadSourceRules,
   leadTrackingLinks,
   rolePermissions,
@@ -153,6 +154,33 @@ describe('seed: a new Expansão page makes no RD deal until it is marked', () =>
       'rio-acai-gourmet',
     ]);
   });
+});
+
+describe('seed: two clients on one brand key stop the load', () => {
+  it('refuses to choose between two clients that share a brand key', async () => {
+    // Same key once the accent is dropped, but different names, so neither the
+    // unique slug index nor the Drive folder path catches it: the seed's map
+    // used to keep whichever client came last.
+    const created = await harness.db
+      .insert(clients)
+      .values([
+        { name: 'Ginteco', slug: 'zz-brand-key-a' },
+        { name: 'Gintéco', slug: 'zz-brand-key-b' },
+      ])
+      .returning({ id: clients.id });
+    try {
+      await expect(seed(harness.db)).rejects.toThrow(
+        /two clients share one brand key \(\S+, \S+\)/,
+      );
+    } finally {
+      await harness.db.delete(clients).where(
+        inArray(
+          clients.id,
+          created.map((row) => row.id),
+        ),
+      );
+    }
+  }, 30_000);
 });
 
 describe('seed: the permission matrix leaves an audit record', () => {
