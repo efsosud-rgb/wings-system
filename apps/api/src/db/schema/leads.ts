@@ -216,8 +216,8 @@ export const leads = pgTable(
     updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
   },
   (table) => [
-    uniqueIndex('leads_source_external_uq').on(table.source, table.externalId),
-    uniqueIndex('leads_rd_deal_uq').on(table.rdDealId),
+    uniqueIndex('leads_source_external_uq').on(table.tenantId, table.source, table.externalId),
+    uniqueIndex('leads_rd_deal_uq').on(table.tenantId, table.rdDealId),
     uniqueIndex('leads_form_ref_uq')
       .on(table.formRef)
       .where(sql`${table.formRef} is not null`),
@@ -447,7 +447,7 @@ export const leadTrackingLinks = pgTable(
     createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
   },
   (table) => [
-    uniqueIndex('lead_tracking_links_code_uq').on(table.code),
+    uniqueIndex('lead_tracking_links_code_uq').on(table.tenantId, table.code),
     index('lead_tracking_links_client_idx').on(table.clientId),
   ],
 );
