@@ -246,6 +246,7 @@ export const leads = pgTable(
 export const leadEvents = pgTable(
   'lead_events',
   {
+    tenantId: tenantId(),
     id: uuid('id').primaryKey().defaultRandom(),
     leadId: uuid('lead_id')
       .notNull()
@@ -255,7 +256,7 @@ export const leadEvents = pgTable(
     actorEmployeeId: uuid('actor_employee_id').references(() => employees.id),
     detail: jsonb('detail').notNull().default({}),
   },
-  (table) => [index('lead_events_lead_idx').on(table.leadId, table.at)],
+  (table) => [index('lead_events_lead_idx').on(table.tenantId, table.leadId, table.at)],
 );
 
 /**
