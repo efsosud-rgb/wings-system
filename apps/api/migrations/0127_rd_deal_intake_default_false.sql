@@ -1,0 +1,1 @@
+ALTER TABLE "lead_source_rules" ALTER COLUMN "rd_deal_intake" SET DEFAULT false;
