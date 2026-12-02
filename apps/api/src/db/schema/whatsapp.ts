@@ -414,6 +414,7 @@ export const waMessageFiles = pgTable(
 export const waConversationReads = pgTable(
   'wa_conversation_reads',
   {
+    tenantId: tenantId(),
     conversationId: uuid('conversation_id')
       .notNull()
       .references(() => waConversations.id, { onDelete: 'cascade' }),
