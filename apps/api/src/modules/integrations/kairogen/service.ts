@@ -1,3 +1,4 @@
+import { timingSafeEqual } from 'node:crypto';
 import {
   DEFAULT_KAIROGEN_PLAN,
   KAIROGEN_PLANS,
@@ -327,7 +328,12 @@ export async function completeCodeFlow(
   }
   const server = await discover(deps.fetch);
   // `state` ties the answer to the request we made; `iss` to the server we asked.
-  if (pending.state === null || input.state !== pending.state) {
+  // `state` is secret, so it is compared in constant time, never byte by byte.
+  if (
+    pending.state === null ||
+    input.state.length !== Buffer.byteLength(pending.state) ||
+    !timingSafeEqual(Buffer.from(input.state), Buffer.from(pending.state))
+  ) {
     throw new OAuthError('invalid_grant', 'A resposta não corresponde ao pedido feito.');
   }
   // Kairogen always sends `iss` (`authorization_response_iss_parameter_supported`),

@@ -363,6 +363,12 @@ describe('connecting by authorization code with PKCE', () => {
       'https://staging.wingssystem.online/administracao/integracoes?kairogen=erro',
     );
     expect((await stored())?.state).toBe('pending');
+    // A guess of the very same length is refused too, and does not throw on the buffers.
+    const forgedSameLength = await app.inject({
+      url: `/integrations/kairogen/callback?code=${approved.code}&state=${'x'.repeat(approved.state.length)}&iss=https://api.kairogen.ai`,
+      cookies: admin.cookies,
+    });
+    expect(forgedSameLength.headers.location).toContain('kairogen=erro');
     const wrongIssuer = await app.inject({
       url: `/integrations/kairogen/callback?code=${approved.code}&state=${approved.state}&iss=https://evil.example`,
       cookies: admin.cookies,
