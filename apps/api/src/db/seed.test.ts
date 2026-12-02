@@ -4,7 +4,13 @@ import { isTrackingCode, siteFormSpecSchema, WINGS_CLIENT_ID } from '@wings/shar
 import { and, eq } from 'drizzle-orm';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { createTestDatabase, type TestDatabase } from '../test/db.js';
-import { auditLog, leadSourceRules, leadTrackingLinks } from './schema/index.js';
+import {
+  auditLog,
+  leadSourceRules,
+  leadTrackingLinks,
+  rolePermissions,
+  roles,
+} from './schema/index.js';
 import { FALE_COM_A_WINGS, seed } from './seed.js';
 
 let harness: TestDatabase;
@@ -115,4 +121,68 @@ describe('seed: "Fale com a Wings"', () => {
       '5521999990000',
     ]);
   });
+});
+
+describe('seed: the permission matrix leaves an audit record', () => {
+  const matrixAudits = () => harness.db.select().from(auditLog).where(eq(auditLog.entity, 'role'));
+
+  it('records a permission taken out of the matrix before removing it, and a scope change', async () => {
+    const role = await harness.db.query.roles.findFirst({
+      where: eq(roles.key, 'vendedor_expansao'),
+    });
+    const roleId = role!.id;
+    // A seed over a table that already matches the matrix records nothing, so
+    // anything the next runs add below is about the change this test makes.
+    await seed(harness.db);
+    const baseline = (await matrixAudits()).length;
+
+    // A grant made by hand in the database, outside the matrix.
+    await harness.db.insert(rolePermissions).values({
+      roleId,
+      permissionKey: 'employees.deactivate',
+      scope: 'all',
+    });
+    await seed(harness.db);
+    const removed = (await matrixAudits()).slice(baseline);
+    expect(removed.map((row) => row.action)).toEqual(['role_permission.removed']);
+    expect(removed[0]).toMatchObject({
+      entityId: roleId,
+      metadata: {
+        role: 'vendedor_expansao',
+        permission: 'employees.deactivate',
+        previousScope: 'all',
+        via: 'seed',
+      },
+    });
+    const left = await harness.db
+      .select()
+      .from(rolePermissions)
+      .where(eq(rolePermissions.roleId, roleId));
+    expect(left.some((row) => row.permissionKey === 'employees.deactivate')).toBe(false);
+
+    // A scope widened by hand is recorded with both values.
+    await harness.db
+      .update(rolePermissions)
+      .set({ scope: 'all' })
+      .where(
+        and(eq(rolePermissions.roleId, roleId), eq(rolePermissions.permissionKey, 'leads.read')),
+      );
+    const beforeWiden = (await matrixAudits()).length;
+    await seed(harness.db);
+    const scopeChanges = (await matrixAudits()).slice(beforeWiden);
+    expect(scopeChanges.map((row) => row.action)).toEqual(['role_permission.scope_changed']);
+    expect(scopeChanges[0]).toMatchObject({
+      metadata: {
+        role: 'vendedor_expansao',
+        permission: 'leads.read',
+        previousScope: 'all',
+        scope: 'own',
+      },
+    });
+
+    // A run over a table that already matches the matrix records nothing new.
+    const after = (await matrixAudits()).length;
+    await seed(harness.db);
+    expect((await matrixAudits()).length).toBe(after);
+  }, 30_000);
 });

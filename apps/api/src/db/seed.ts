@@ -303,39 +303,84 @@ export async function seed(db: Database, options: SeedOptions = {}): Promise<voi
   }
 
   // The matrix in @wings/shared is the source of truth; the table mirrors it
-  // so that reports and the audit trail can join on permissions.
-  for (const [roleKey, grants] of Object.entries(ROLE_PERMISSIONS) as [
-    RoleKey,
-    (typeof ROLE_PERMISSIONS)[RoleKey],
-  ][]) {
-    const role = await db.query.roles.findFirst({ where: eq(roles.key, roleKey) });
-    if (!role) throw new Error(`role ${roleKey} missing after seeding`);
-
-    for (const [permissionKey, scope] of Object.entries(grants) as [
-      PermissionKey,
-      'own' | 'sector' | 'all',
+  // so that reports and the audit trail can join on permissions. A change
+  // made against what the table already held (first run, or a grant edited by
+  // hand in the database) is audited before it is applied: the next deploy
+  // undoes it, and this is the record of who held what until then. A run with
+  // nothing to change records nothing, so the audit does not grow per deploy.
+  // The roles were just written above; read them before the transaction opens.
+  const roleRows = await db.select({ id: roles.id, key: roles.key }).from(roles);
+  const roleIdByKey = new Map(roleRows.map((row) => [row.key, row.id]));
+  await db.transaction(async (tx) => {
+    for (const [roleKey, grants] of Object.entries(ROLE_PERMISSIONS) as [
+      RoleKey,
+      (typeof ROLE_PERMISSIONS)[RoleKey],
     ][]) {
-      await db
-        .insert(rolePermissions)
-        .values({ roleId: role.id, permissionKey, scope })
-        .onConflictDoUpdate({
-          target: [rolePermissions.roleId, rolePermissions.permissionKey],
-          set: { scope },
+      const roleId = roleIdByKey.get(roleKey);
+      if (!roleId) throw new Error(`role ${roleKey} missing after seeding`);
+
+      const before = await tx
+        .select({ permissionKey: rolePermissions.permissionKey, scope: rolePermissions.scope })
+        .from(rolePermissions)
+        .where(eq(rolePermissions.roleId, roleId));
+      const current = new Map(before.map((row) => [row.permissionKey, row.scope]));
+
+      const grantedNow = Object.entries(grants) as [PermissionKey, 'own' | 'sector' | 'all'][];
+      for (const [permissionKey, scope] of grantedNow) {
+        const previous = current.get(permissionKey);
+        if (previous === scope) continue;
+        const entry = {
+          action:
+            previous === undefined ? 'role_permission.granted' : 'role_permission.scope_changed',
+          entity: 'role',
+          entityId: roleId,
+          metadata: {
+            role: roleKey,
+            permission: permissionKey,
+            ...(previous === undefined ? { scope } : { previousScope: previous, scope }),
+            via: 'seed',
+          },
+        } as const;
+        await writeAudit(tx, entry);
+        await tx
+          .insert(rolePermissions)
+          .values({ roleId, permissionKey, scope })
+          .onConflictDoUpdate({
+            target: [rolePermissions.roleId, rolePermissions.permissionKey],
+            set: { scope },
+          });
+      }
+
+      // A grant taken out of the matrix leaves the mirror too.
+      const granted = new Set<string>(grantedNow.map(([permissionKey]) => permissionKey));
+      const removed = before.filter((row) => !granted.has(row.permissionKey));
+      for (const row of removed) {
+        await writeAudit(tx, {
+          action: 'role_permission.removed',
+          entity: 'role',
+          entityId: roleId,
+          metadata: {
+            role: roleKey,
+            permission: row.permissionKey,
+            previousScope: row.scope,
+            via: 'seed',
+          },
         });
+      }
+      if (removed.length > 0) {
+        await tx
+          .delete(rolePermissions)
+          .where(
+            granted.size > 0
+              ? and(
+                  eq(rolePermissions.roleId, roleId),
+                  notInArray(rolePermissions.permissionKey, [...granted]),
+                )
+              : eq(rolePermissions.roleId, roleId),
+          );
+      }
     }
-    // A grant taken out of the matrix leaves the mirror too.
-    const granted = Object.keys(grants);
-    await db
-      .delete(rolePermissions)
-      .where(
-        granted.length > 0
-          ? and(
-              eq(rolePermissions.roleId, role.id),
-              notInArray(rolePermissions.permissionKey, granted),
-            )
-          : eq(rolePermissions.roleId, role.id),
-      );
-  }
+  });
 
   // Standard company schedule: 09:00–18:00, Monday–Friday, 30 minutes tolerance.
   const existingDefault = await db.query.workSchedules.findFirst({
