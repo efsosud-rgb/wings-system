@@ -34,6 +34,10 @@ export const sofiaSettings = pgTable('sofia_settings', {
 export const sofiaAiRuns = pgTable(
   'sofia_ai_runs',
   {
+    tenantId: uuid('tenant_id')
+      .notNull()
+      .default(WINGS_TENANT_ID)
+      .references(() => tenants.id),
     id: uuid('id').primaryKey().defaultRandom(),
     conversationId: uuid('conversation_id').references(() => waConversations.id, {
       onDelete: 'set null',

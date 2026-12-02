@@ -301,9 +301,10 @@ export const adSets = pgTable(
   {
     tenantId: tenantId(),
     id: uuid('id').primaryKey().defaultRandom(),
+    // A campaign with ad sets is archived, never deleted: the database refuses the delete.
     campaignId: uuid('campaign_id')
       .notNull()
-      .references(() => adCampaigns.id, { onDelete: 'cascade' }),
+      .references(() => adCampaigns.id, { onDelete: 'restrict' }),
     externalId: text('external_id').notNull(),
     name: text('name').notNull(),
     status: adCampaignStatusEnum('status').notNull().default('PAUSED'),
@@ -777,8 +778,8 @@ export const adAds = pgTable(
     adAccountId: uuid('ad_account_id')
       .notNull()
       .references(() => adAccounts.id),
-    adSetId: uuid('ad_set_id').references(() => adSets.id, { onDelete: 'cascade' }),
-    campaignId: uuid('campaign_id').references(() => adCampaigns.id, { onDelete: 'cascade' }),
+    adSetId: uuid('ad_set_id').references(() => adSets.id, { onDelete: 'set null' }),
+    campaignId: uuid('campaign_id').references(() => adCampaigns.id, { onDelete: 'set null' }),
     externalId: text('external_id').notNull(),
     name: text('name').notNull(),
     status: adCampaignStatusEnum('status').notNull().default('PAUSED'),
@@ -853,9 +854,11 @@ export const adMetricsDaily = pgTable(
     level: metricsLevelEnum('level').notNull(),
     /** The platform's id for the entity this row measures. */
     entityExternalId: text('entity_external_id').notNull(),
-    campaignId: uuid('campaign_id').references(() => adCampaigns.id, { onDelete: 'cascade' }),
-    adSetId: uuid('ad_set_id').references(() => adSets.id, { onDelete: 'cascade' }),
-    adId: uuid('ad_id').references(() => adAds.id, { onDelete: 'cascade' }),
+    // Metrics are the proof of spend: deleting the entity they measure must never delete them.
+    // `entity_external_id` keeps the link, so the panel still reads the history.
+    campaignId: uuid('campaign_id').references(() => adCampaigns.id, { onDelete: 'set null' }),
+    adSetId: uuid('ad_set_id').references(() => adSets.id, { onDelete: 'set null' }),
+    adId: uuid('ad_id').references(() => adAds.id, { onDelete: 'set null' }),
     day: date('day').notNull(),
     spendCents: bigint('spend_cents', { mode: 'number' }).notNull().default(0),
     impressions: bigint('impressions', { mode: 'number' }).notNull().default(0),
@@ -938,7 +941,7 @@ export const adMetricsBreakdownDaily = pgTable(
     adAccountId: uuid('ad_account_id')
       .notNull()
       .references(() => adAccounts.id),
-    campaignId: uuid('campaign_id').references(() => adCampaigns.id, { onDelete: 'cascade' }),
+    campaignId: uuid('campaign_id').references(() => adCampaigns.id, { onDelete: 'set null' }),
     campaignExternalId: text('campaign_external_id').notNull(),
     day: date('day').notNull(),
     kind: breakdownKindEnum('kind').notNull(),
@@ -1065,5 +1068,9 @@ export const adAlerts = pgTable(
     uniqueIndex('ad_alerts_open_uq')
       .on(table.adAccountId, table.kind, table.entityExternalId)
       .where(sql`resolved_at is null`),
+    // The index above does not cover account alerts: two nulls are different keys in Postgres.
+    uniqueIndex('ad_alerts_open_account_uq')
+      .on(table.adAccountId, table.kind)
+      .where(sql`resolved_at is null and entity_external_id is null`),
   ],
 );

@@ -1,0 +1,1 @@
+CREATE UNIQUE INDEX "ad_alerts_open_account_uq" ON "ad_alerts" USING btree ("ad_account_id","kind") WHERE resolved_at is null and entity_external_id is null;

@@ -1,5 +1,5 @@
 {
-  "id": "dca1afe7-841d-44b9-97f0-28d6473322a6",
+  "id": "8af084b3-c702-4ea8-a71c-4bbf75ac0be4",
   "prevId": "43c7921a-cf9a-4010-90ee-d8e7288e91b9",
   "version": "7",
   "dialect": "postgresql",
@@ -2598,7 +2598,7 @@
           "columnsTo": [
             "id"
           ],
-          "onDelete": "cascade",
+          "onDelete": "set null",
           "onUpdate": "no action"
         }
       },
@@ -2932,7 +2932,7 @@
           "columnsTo": [
             "id"
           ],
-          "onDelete": "cascade",
+          "onDelete": "set null",
           "onUpdate": "no action"
         },
         "ad_metrics_daily_ad_set_id_ad_sets_id_fk": {
@@ -2945,7 +2945,7 @@
           "columnsTo": [
             "id"
           ],
-          "onDelete": "cascade",
+          "onDelete": "set null",
           "onUpdate": "no action"
         },
         "ad_metrics_daily_ad_id_ad_ads_id_fk": {
@@ -2958,7 +2958,7 @@
           "columnsTo": [
             "id"
           ],
-          "onDelete": "cascade",
+          "onDelete": "set null",
           "onUpdate": "no action"
         }
       },
@@ -14118,7 +14118,7 @@
           "type": "boolean",
           "primaryKey": false,
           "notNull": true,
-          "default": false
+          "default": true
         },
         "rd_unpublished_on": {
           "name": "rd_unpublished_on",

@@ -216,8 +216,8 @@ export const leads = pgTable(
     updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
   },
   (table) => [
-    uniqueIndex('leads_source_external_uq').on(table.source, table.externalId),
-    uniqueIndex('leads_rd_deal_uq').on(table.rdDealId),
+    uniqueIndex('leads_source_external_uq').on(table.tenantId, table.source, table.externalId),
+    uniqueIndex('leads_rd_deal_uq').on(table.tenantId, table.rdDealId),
     uniqueIndex('leads_form_ref_uq')
       .on(table.formRef)
       .where(sql`${table.formRef} is not null`),
@@ -246,6 +246,7 @@ export const leads = pgTable(
 export const leadEvents = pgTable(
   'lead_events',
   {
+    tenantId: tenantId(),
     id: uuid('id').primaryKey().defaultRandom(),
     leadId: uuid('lead_id')
       .notNull()
@@ -255,7 +256,7 @@ export const leadEvents = pgTable(
     actorEmployeeId: uuid('actor_employee_id').references(() => employees.id),
     detail: jsonb('detail').notNull().default({}),
   },
-  (table) => [index('lead_events_lead_idx').on(table.leadId, table.at)],
+  (table) => [index('lead_events_lead_idx').on(table.tenantId, table.leadId, table.at)],
 );
 
 /**
@@ -447,7 +448,7 @@ export const leadTrackingLinks = pgTable(
     createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
   },
   (table) => [
-    uniqueIndex('lead_tracking_links_code_uq').on(table.code),
+    uniqueIndex('lead_tracking_links_code_uq').on(table.tenantId, table.code),
     index('lead_tracking_links_client_idx').on(table.clientId),
   ],
 );

@@ -22,6 +22,15 @@ import { upsertLead } from './service.js';
  * on the same database must put the same number of leads on the same employees.
  */
 
+/**
+ * The plan names employee ids, which are UUIDs; a phone is a run of 10+ digits outside one.
+ * A UUID segment can be all digits, so the id has to go before the phone check.
+ */
+function hasContact(text: string): boolean {
+  const withoutIds = text.replace(/\b[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\b/g, '');
+  return /@|\+?\d{10,}/.test(withoutIds);
+}
+
 let harness: TestDatabase;
 let db: Database;
 
@@ -83,15 +92,13 @@ describe('the simulation plan of the RD import', () => {
     sellers = [first.id, second.id];
     keeper = kept.id;
     // Two sellers in the Formatação rotation; the Expansão rotation has nobody.
-    await db
-      .insert(crmDistributionMembers)
-      .values(
-        sellers.map((employeeId) => ({
-          pipeline: 'formatacao' as const,
-          employeeId,
-          active: true,
-        })),
-      );
+    await db.insert(crmDistributionMembers).values(
+      sellers.map((employeeId) => ({
+        pipeline: 'formatacao' as const,
+        employeeId,
+        active: true,
+      })),
+    );
     await db
       .insert(rdUserMap)
       .values({ rdUserId: 'u-keep', rdName: 'Vendedor', employeeId: keeper });
@@ -223,7 +230,14 @@ describe('the simulation plan of the RD import', () => {
     expect(lines.every((line) => line.startsWith('plano:'))).toBe(true);
     expect(lines).toContain('plano:   formatacao · —: 6');
     // No e-mail (@) or phone (10+ digits on their own): the employee ids of the rotation are not one.
-    expect(lines.join('\n')).not.toMatch(/@|(?<![0-9a-f])[+]?\d{10,}(?![0-9a-f])/);
+    expect(hasContact(lines.join('\n'))).toBe(false);
+  });
+
+  it('does not take an employee id for a phone', () => {
+    // A UUID segment of twelve digits is not a phone; a bare 13-digit number is.
+    expect(hasContact('plano:   formatacao · 1ca5c7ff-491e-48d4-bd8c-445398111290: 2')).toBe(false);
+    expect(hasContact('plano:   formatacao · 5511911112001: 2')).toBe(true);
+    expect(hasContact('plano:   formatacao · alguem@exemplo.com: 2')).toBe(true);
   });
 
   it('says the rotation is off when the import is not asked to rotate', async () => {
