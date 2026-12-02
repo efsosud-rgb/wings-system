@@ -155,24 +155,55 @@ describe('the Admin Master password never travels as an argument', () => {
       sql`create trigger zz_refuse_credential before insert on employee_credentials for each row execute function zz_refuse_credential()`,
     );
 
-    const result = await run(
-      'bootstrap-admin',
-      ['--email', email, '--name', 'Pessoa de Teste', '--cpf', makeCpf()],
-      { ...baseEnv, WINGS_BOOTSTRAP_PASSWORD: 'senha-do-ambiente-123' },
-    );
-    expect(result.code).not.toBe(0);
-    const left = await harness.db.execute<{ count: number }>(
-      sql`select count(*)::int as count from employees where lower(email) = ${email}`,
-    );
-    expect(left.rows[0]?.count).toBe(0);
+    try {
+      // The full command line matters: without --phone/--birth-date it stops at
+      // the argument check and never reaches the credential write. The failure
+      // has to be the credential insert's, and the row it would have kept has
+      // to be gone.
+      const result = await run(
+        'bootstrap-admin',
+        [
+          '--email',
+          email,
+          '--name',
+          'Pessoa de Teste',
+          '--cpf',
+          makeCpf(),
+          '--phone',
+          '11999990000',
+          '--birth-date',
+          '1980-05-20',
+        ],
+        { ...baseEnv, WINGS_BOOTSTRAP_PASSWORD: 'senha-do-ambiente-123' },
+      );
+      expect(result.code).not.toBe(0);
+      // The error has to be the credential insert's, not an argument check:
+      // otherwise the test would be green with no transaction at all.
+      expect(result.output).toContain('employee_credentials');
+      expect(result.output).not.toContain('--phone is required');
+      const left = await harness.db.execute<{ employees: number; credentials: number }>(
+        sql`select (select count(*)::int from employees where lower(email) = ${email}) as employees,
+                   (select count(*)::int from employee_credentials c join employees e on e.id = c.employee_id where lower(e.email) = ${email}) as credentials`,
+      );
+      expect(left.rows[0]).toEqual({ employees: 0, credentials: 0 });
+    } finally {
+      // The trigger would outlive this case and make every later credential
+      // write fail; the harness database is thrown away, but the tests after
+      // this one run on it.
+      await harness.db.execute(
+        sql`drop trigger if exists zz_refuse_credential on employee_credentials`,
+      );
+      await harness.db.execute(sql`drop function if exists zz_refuse_credential()`);
+    }
   }, 30_000);
 
   it('refuses to invent a birth date or a phone when one is missing', async () => {
+    const withoutPhoneEmail = `sem-fone-${ran}@example.com`;
     const withoutPhone = await run(
       'bootstrap-admin',
       [
         '--email',
-        `sem-fone-${ran}@example.com`,
+        withoutPhoneEmail,
         '--name',
         'Pessoa de Teste',
         '--cpf',
@@ -186,11 +217,12 @@ describe('the Admin Master password never travels as an argument', () => {
     expect(withoutPhone.code).not.toBe(0);
     expect(withoutPhone.output).toContain('--phone is required');
 
+    const withoutBirthDateEmail = `sem-data-${ran}@example.com`;
     const withoutBirthDate = await run(
       'bootstrap-admin',
       [
         '--email',
-        `sem-data-${ran}@example.com`,
+        withoutBirthDateEmail,
         '--name',
         'Pessoa de Teste',
         '--cpf',
@@ -203,6 +235,12 @@ describe('the Admin Master password never travels as an argument', () => {
     );
     expect(withoutBirthDate.code).not.toBe(0);
     expect(withoutBirthDate.output).toContain('--birth-date is required');
+
+    // The refusal ends the action: neither address may exist.
+    const left = await harness.db.execute<{ count: number }>(
+      sql`select count(*)::int as count from employees where lower(email) in (${withoutPhoneEmail}, ${withoutBirthDateEmail})`,
+    );
+    expect(left.rows[0]?.count).toBe(0);
   }, 30_000);
 
   it('stores exactly the birth date and phone given, never a placeholder', async () => {
