@@ -96,7 +96,8 @@ node dist/db/bootstrap-admin.js --email <e-mail> --name "<nome>" \
   parecendo verdade. Se o dado não existe, ele é obtido com a pessoa antes.
 - A pessoa e a credencial (quando há senha) entram na mesma transação; uma falha
   no meio não deixa funcionário ativo sem senha. O comando se recusa a tocar em
-  e-mail já cadastrado, então repetir é seguro.
+  e-mail já cadastrado, então repetir é seguro; a recusa cita o id do funcionário
+  (nunca o endereço, que não pode ir para o log).
 
 Variáveis usadas: `DATABASE_URL`, `CPF_ENCRYPTION_KEY`, `CPF_INDEX_KEY` e, com
 `--invite`, `APP_BASE_URL`.
