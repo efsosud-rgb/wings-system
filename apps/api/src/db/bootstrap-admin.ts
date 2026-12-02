@@ -14,6 +14,10 @@ import { employeeCredentials, employees, roles, sectors } from './schema/index.j
  *   node dist/db/bootstrap-admin.js --email a@b.com --name "Nome" \
  *     --cpf 000.000.000-00 --phone 11999999999 --birth-date 1980-05-20 --invite
  *
+ * Birth date and phone are required: the columns are NOT NULL and an invented
+ * value would sit in the record looking like a real one, so they are not
+ * defaulted to a placeholder.
+ *
  * The invite link is printed only when asked for with `--print-link`, and that
  * way is for a terminal the operator controls: a container's output is kept in
  * its log, and the link is the credential that sets the password.
@@ -51,9 +55,11 @@ async function main() {
   }
   if (!email || !fullName || !cpf) {
     throw new Error(
-      'usage: --email <e> --name <n> --cpf <c> [--phone <p>] [--birth-date YYYY-MM-DD] [--cargo <c>] (--invite | WINGS_BOOTSTRAP_PASSWORD=<p>)',
+      'usage: --email <e> --name <n> --cpf <c> --phone <p> --birth-date YYYY-MM-DD [--cargo <c>] (--invite | WINGS_BOOTSTRAP_PASSWORD=<p>)',
     );
   }
+  if (!phone) throw new Error('--phone is required');
+  if (!birthDate) throw new Error('--birth-date is required');
   if (!useInvite && !password) {
     throw new Error('pass either --invite or WINGS_BOOTSTRAP_PASSWORD');
   }
@@ -64,8 +70,8 @@ async function main() {
     throw new Error('WINGS_BOOTSTRAP_PASSWORD must be at least 12 characters');
   }
   if (!isValidCpf(cpf)) throw new Error('CPF inválido');
-  if (phone && phone.length !== 10 && phone.length !== 11) throw new Error('telefone inválido');
-  if (birthDate && !/^\d{4}-\d{2}-\d{2}$/.test(birthDate)) {
+  if (phone.length !== 10 && phone.length !== 11) throw new Error('telefone inválido');
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(birthDate)) {
     throw new Error('birth date must be YYYY-MM-DD');
   }
 
@@ -110,8 +116,8 @@ async function main() {
         fullName,
         cpfEncrypted: cpfCrypto.encrypt(cpf),
         cpfIndex: cpfCrypto.index(cpf),
-        birthDate: birthDate ?? '1970-01-01',
-        phone: phone || '00000000000',
+        birthDate,
+        phone,
         email: email.toLowerCase(),
         cargo,
         sectorId: sector.id,

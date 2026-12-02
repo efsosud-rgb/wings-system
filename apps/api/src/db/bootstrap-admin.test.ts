@@ -90,7 +90,19 @@ describe('the invite link is a credential and stays out of the log', () => {
     const email = 'convite@example.com';
     const created = await run(
       'bootstrap-admin',
-      ['--email', email, '--name', 'Pessoa de Teste', '--cpf', makeCpf(), '--invite'],
+      [
+        '--email',
+        email,
+        '--name',
+        'Pessoa de Teste',
+        '--cpf',
+        makeCpf(),
+        '--phone',
+        '11999990000',
+        '--birth-date',
+        '1980-05-20',
+        '--invite',
+      ],
       baseEnv,
     );
     expect(created.code, created.output).toBe(0);
@@ -153,6 +165,70 @@ describe('the Admin Master password never travels as an argument', () => {
       sql`select count(*)::int as count from employees where lower(email) = ${email}`,
     );
     expect(left.rows[0]?.count).toBe(0);
+  }, 30_000);
+
+  it('refuses to invent a birth date or a phone when one is missing', async () => {
+    const withoutPhone = await run(
+      'bootstrap-admin',
+      [
+        '--email',
+        `sem-fone-${ran}@example.com`,
+        '--name',
+        'Pessoa de Teste',
+        '--cpf',
+        makeCpf(),
+        '--birth-date',
+        '1980-05-20',
+        '--invite',
+      ],
+      baseEnv,
+    );
+    expect(withoutPhone.code).not.toBe(0);
+    expect(withoutPhone.output).toContain('--phone is required');
+
+    const withoutBirthDate = await run(
+      'bootstrap-admin',
+      [
+        '--email',
+        `sem-data-${ran}@example.com`,
+        '--name',
+        'Pessoa de Teste',
+        '--cpf',
+        makeCpf(),
+        '--phone',
+        '11999990000',
+        '--invite',
+      ],
+      baseEnv,
+    );
+    expect(withoutBirthDate.code).not.toBe(0);
+    expect(withoutBirthDate.output).toContain('--birth-date is required');
+  }, 30_000);
+
+  it('stores exactly the birth date and phone given, never a placeholder', async () => {
+    const email = `dados-${ran}@example.com`;
+    const result = await run(
+      'bootstrap-admin',
+      [
+        '--email',
+        email,
+        '--name',
+        'Pessoa de Teste',
+        '--cpf',
+        makeCpf(),
+        '--phone',
+        '11988887777',
+        '--birth-date',
+        '1983-07-09',
+        '--invite',
+      ],
+      baseEnv,
+    );
+    expect(result.code, result.output).toBe(0);
+    const row = await harness.db.execute<{ birth_date: string; phone: string }>(
+      sql`select birth_date::text as birth_date, phone from employees where lower(email) = ${email}`,
+    );
+    expect(row.rows[0]).toEqual({ birth_date: '1983-07-09', phone: '11988887777' });
   }, 30_000);
 
   it('rejects --print-link without --invite', async () => {
