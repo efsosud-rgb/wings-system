@@ -277,10 +277,15 @@ export const nucleoRoutes: FastifyPluginAsync = async (app) => {
     own: string | undefined,
   ): Promise<string | null | undefined | 'not_found'> {
     if (input.companyName) {
-      const found = await db.transaction((tx) =>
-        findOrCreateCompany(tx, { name: input.companyName! }, actor),
+      // By name too, a seller only names a company they already see: a name in another team's deals
+      // answers the same `not_found` as the id path, never its id, and the transaction is undone so the
+      // found-company gap fill does not reach that team's row either.
+      const found = await findOrCreateFor(
+        own,
+        (tx) => findOrCreateCompany(tx, { name: input.companyName! }, actor),
+        (tx, { company }) => companyVisibleTo(tx, company.id, own!),
       );
-      return found?.company.id ?? 'not_found';
+      return found === 'hidden' ? 'not_found' : (found?.company.id ?? 'not_found');
     }
     if (input.companyId === undefined) return undefined;
     if (input.companyId === null) return null;
@@ -592,7 +597,12 @@ export const nucleoRoutes: FastifyPluginAsync = async (app) => {
           .send(invalid('Esta marca não está na lista de marcas de interesse.'));
     }
     const actor = request.session.actor.employeeId;
-    const result = await changeDeal(db, { ...body.data, leadId: row.id, actorEmployeeId: actor });
+    const result = await changeDeal(db, {
+      ...body.data,
+      leadId: row.id,
+      actorEmployeeId: actor,
+      ownOwnerEmployeeId: own,
+    });
     if (!result.ok) {
       const messages = {
         not_found: 'Lead não encontrado.',
