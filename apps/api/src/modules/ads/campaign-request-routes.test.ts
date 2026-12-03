@@ -742,13 +742,13 @@ describe('saved drafts', () => {
 
     // The list says whose draft each one is, so the screen can hide the
     // button the server would refuse.
-    const listed = (
-      await app.inject({ url: '/ads/saved-drafts', cookies: author })
-    ).json<{ drafts: { id: string; mine: boolean }[] }>().drafts;
+    const listed = (await app.inject({ url: '/ads/saved-drafts', cookies: author })).json<{
+      drafts: { id: string; mine: boolean }[];
+    }>().drafts;
     expect(listed.find((item) => item.id === id)?.mine).toBe(true);
-    const seenByOther = (
-      await app.inject({ url: '/ads/saved-drafts', cookies: other })
-    ).json<{ drafts: { id: string; mine: boolean }[] }>().drafts;
+    const seenByOther = (await app.inject({ url: '/ads/saved-drafts', cookies: other })).json<{
+      drafts: { id: string; mine: boolean }[];
+    }>().drafts;
     expect(seenByOther.find((item) => item.id === id)?.mine).toBe(false);
 
     expect(
