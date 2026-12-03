@@ -185,6 +185,9 @@ export const HEALTH_STATE_LABEL: Record<HealthState, string> = {
 /** One line of "Saúde da conta": the state, what was seen and what to do. */
 export interface HealthItem {
   key: HealthItemKey;
+  /** The account the line answers for: two accounts of one platform share key. */
+  adAccountId: string;
+  accountName: string;
   platform: AdPlatform;
   state: HealthState;
   /** What the numbers show, with the numbers. */

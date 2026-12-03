@@ -1,3 +1,4 @@
+import { eq } from 'drizzle-orm';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import type { Database } from '../../../db/client.js';
 import { adAccounts, adAds, adCampaigns, adMetricsDaily } from '../../../db/schema/index.js';
@@ -129,5 +130,25 @@ describe('accountHealth creative fatigue', () => {
       detail: 'Nenhum criativo desgastado nos últimos 14 dias.',
     });
     expect(stateOf(healthy)).toBeUndefined();
+  });
+
+  it('names the account on every line, so two Meta accounts stay apart on the screen', async () => {
+    const accounts = await db.query.adAccounts.findMany({ where: eq(adAccounts.platform, 'meta') });
+    const items = await accountHealth(db, accounts, new Map(), NOW);
+    const fatigue = items.filter((item) => item.key === 'creative_fatigue');
+    // One row per account, each saying which one, and none repeated in the
+    // list the screen keys rows by (account and question).
+    expect(fatigue).toHaveLength(accounts.length);
+    expect(fatigue.map((item) => item.adAccountId).sort()).toEqual(
+      accounts.map((account) => account.id).sort(),
+    );
+    expect(fatigue.map((item) => item.accountName)).toContain('Conta saudável');
+    for (const item of items) {
+      expect(item.accountName).toBe(
+        accounts.find((account) => account.id === item.adAccountId)?.name,
+      );
+    }
+    const keys = items.map((item) => `${item.adAccountId}:${item.key}`);
+    expect(new Set(keys).size).toBe(keys.length);
   });
 });

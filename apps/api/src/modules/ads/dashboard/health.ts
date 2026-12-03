@@ -72,6 +72,14 @@ function conversionsItem(
   };
 }
 
+/**
+ * The same four questions are asked per account, so the row names the account
+ * it answers for: with two Meta accounts, two rows share key and platform.
+ */
+function withAccount(account: Account, item: HealthItem): HealthItem {
+  return { ...item, adAccountId: account.id, accountName: account.name };
+}
+
 export async function accountHealth(
   db: Database,
   accounts: Account[],
@@ -119,10 +127,13 @@ export async function accountHealth(
     }
     const sources = latestDays.get(account.id)?.conversionSources;
     items.push(
-      conversionsItem(
+      withAccount(
         account,
-        Array.isArray(sources) ? (sources as ConversionSource[]) : null,
-        recentTotals,
+        conversionsItem(
+          account,
+          Array.isArray(sources) ? (sources as ConversionSource[]) : null,
+          recentTotals,
+        ),
       ),
     );
 
@@ -131,51 +142,57 @@ export async function accountHealth(
     const worn = wornOut.filter((creative) => creative.adAccountId === account.id);
     const openAlerts = alertsByAccount.get(account.id) ?? 0;
     const fatigueCount = Math.max(worn.length, openAlerts);
-    items.push({
-      key: 'creative_fatigue',
-      platform,
-      state: fatigueCount === 0 ? 'ok' : fatigueCount <= 2 ? 'attention' : 'problem',
-      detail:
-        fatigueCount === 0
-          ? `Nenhum criativo desgastado nos últimos ${FATIGUE_DAYS} dias.`
-          : `${worn.length} criativo(s) com CTR em queda e frequência alta em ${FATIGUE_DAYS} dias${
-              worn.length > 0
-                ? ` (${worn
-                    .slice(0, 3)
-                    .map((creative) => creative.name)
-                    .join(', ')})`
-                : ''
-            }; ${openAlerts} alerta(s) aberto(s).`,
-      action: fatigueCount === 0 ? '' : 'Troque o criativo ou amplie o público.',
-    });
+    items.push(
+      withAccount(account, {
+        key: 'creative_fatigue',
+        platform,
+        state: fatigueCount === 0 ? 'ok' : fatigueCount <= 2 ? 'attention' : 'problem',
+        detail:
+          fatigueCount === 0
+            ? `Nenhum criativo desgastado nos últimos ${FATIGUE_DAYS} dias.`
+            : `${worn.length} criativo(s) com CTR em queda e frequência alta em ${FATIGUE_DAYS} dias${
+                worn.length > 0
+                  ? ` (${worn
+                      .slice(0, 3)
+                      .map((creative) => creative.name)
+                      .join(', ')})`
+                  : ''
+              }; ${openAlerts} alerta(s) aberto(s).`,
+        action: fatigueCount === 0 ? '' : 'Troque o criativo ou amplie o público.',
+      }),
+    );
 
     // Spend pacing.
     const pacing = await pacingFacts(db, account.id, now);
     if (!pacing || pacing.deviationPercent === null) {
-      items.push({
-        key: 'spend_pacing',
-        platform,
-        state: 'unknown',
-        detail: pacing
-          ? 'Ainda cedo no mês para medir o ritmo.'
-          : 'Sem período de orçamento aberto.',
-        action: '',
-      });
+      items.push(
+        withAccount(account, {
+          key: 'spend_pacing',
+          platform,
+          state: 'unknown',
+          detail: pacing
+            ? 'Ainda cedo no mês para medir o ritmo.'
+            : 'Sem período de orçamento aberto.',
+          action: '',
+        }),
+      );
     } else {
       const deviation = Math.abs(pacing.deviationPercent);
       const ahead = pacing.deviationPercent > 0;
-      items.push({
-        key: 'spend_pacing',
-        platform,
-        state: deviation < 20 ? 'ok' : deviation < 40 ? 'attention' : 'problem',
-        detail: `Gasto ${brl(pacing.spentCents)} contra ${brl(pacing.expectedCents)} esperados até hoje (${pacing.deviationPercent > 0 ? '+' : ''}${pacing.deviationPercent}%), com ${brl(pacing.usableCents)} utilizáveis no mês.`,
-        action:
-          deviation < 20
-            ? ''
-            : ahead
-              ? 'Reveja os orçamentos diários antes que o teto do mês feche a conta.'
-              : 'Verba parada: confira campanhas pausadas ou orçamentos baixos demais.',
-      });
+      items.push(
+        withAccount(account, {
+          key: 'spend_pacing',
+          platform,
+          state: deviation < 20 ? 'ok' : deviation < 40 ? 'attention' : 'problem',
+          detail: `Gasto ${brl(pacing.spentCents)} contra ${brl(pacing.expectedCents)} esperados até hoje (${pacing.deviationPercent > 0 ? '+' : ''}${pacing.deviationPercent}%), com ${brl(pacing.usableCents)} utilizáveis no mês.`,
+          action:
+            deviation < 20
+              ? ''
+              : ahead
+                ? 'Reveja os orçamentos diários antes que o teto do mês feche a conta.'
+                : 'Verba parada: confira campanhas pausadas ou orçamentos baixos demais.',
+        }),
+      );
     }
 
     // Active leads campaigns without a result in 7 days.
@@ -196,25 +213,27 @@ export async function accountHealth(
       const totals = last7.get(campaign.externalId);
       return totals !== undefined && totals.spendCents > 0 && totals.conversions === 0;
     });
-    items.push({
-      key: 'active_without_results',
-      platform,
-      state: silent.length === 0 ? 'ok' : silent.length === 1 ? 'attention' : 'problem',
-      detail:
-        silent.length === 0
-          ? `Nenhuma campanha ativa de leads gastando sem resultado há ${RESULTLESS_DAYS} dias.`
-          : `${silent.length} campanha(s) ativa(s) de leads com gasto e zero leads em ${RESULTLESS_DAYS} dias: ${silent
-              .slice(0, 4)
-              .map(
-                (campaign) =>
-                  `${campaign.name} (${brl(last7.get(campaign.externalId)?.spendCents ?? 0)})`,
-              )
-              .join(', ')}.`,
-      action:
-        silent.length === 0
-          ? ''
-          : 'Pause ou revise a segmentação; veja o veredito na aba Campanhas.',
-    });
+    items.push(
+      withAccount(account, {
+        key: 'active_without_results',
+        platform,
+        state: silent.length === 0 ? 'ok' : silent.length === 1 ? 'attention' : 'problem',
+        detail:
+          silent.length === 0
+            ? `Nenhuma campanha ativa de leads gastando sem resultado há ${RESULTLESS_DAYS} dias.`
+            : `${silent.length} campanha(s) ativa(s) de leads com gasto e zero leads em ${RESULTLESS_DAYS} dias: ${silent
+                .slice(0, 4)
+                .map(
+                  (campaign) =>
+                    `${campaign.name} (${brl(last7.get(campaign.externalId)?.spendCents ?? 0)})`,
+                )
+                .join(', ')}.`,
+        action:
+          silent.length === 0
+            ? ''
+            : 'Pause ou revise a segmentação; veja o veredito na aba Campanhas.',
+      }),
+    );
   }
   return items;
 }

@@ -202,7 +202,9 @@ function HealthRow({ item }: { item: HealthItem }) {
     <li className="health-row">
       <StatePill state={stateOfHealth(item.state)}>{HEALTH_STATE_LABEL[item.state]}</StatePill>
       <div className="health-body">
-        <strong>{HEALTH_ITEM_LABEL[item.key]}</strong>
+        <strong>
+          {HEALTH_ITEM_LABEL[item.key]} — {item.accountName}
+        </strong>
         <p>{item.detail}</p>
         {item.action && (
           <p className="health-action">
@@ -216,7 +218,15 @@ function HealthRow({ item }: { item: HealthItem }) {
 
 function Health({ items }: { items: HealthItem[] }) {
   const platforms = [...new Set(items.map((item) => item.platform))] as AdPlatform[];
-  if (platforms.length === 0) return null;
+  // A read that came back empty has no state to show: "—" and the reason, never
+  // a section that looks like every account is healthy.
+  if (platforms.length === 0)
+    return (
+      <section className="dash-section health" aria-labelledby="health-title">
+        <h2 id="health-title">Saúde da conta</h2>
+        <p>— Nenhuma conta de anúncios ativa para medir.</p>
+      </section>
+    );
   return (
     <section className="dash-section health" aria-labelledby="health-title">
       <h2 id="health-title">Saúde da conta</h2>
@@ -228,7 +238,7 @@ function Health({ items }: { items: HealthItem[] }) {
               {items
                 .filter((item) => item.platform === platform)
                 .map((item) => (
-                  <HealthRow key={`${platform}:${item.key}`} item={item} />
+                  <HealthRow key={`${item.adAccountId}:${item.key}`} item={item} />
                 ))}
             </ul>
           </div>

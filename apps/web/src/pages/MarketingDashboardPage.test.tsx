@@ -220,6 +220,8 @@ function buildOverview(overrides: Partial<DashboardOverview> = {}): DashboardOve
     health: [
       {
         key: 'conversions_measuring',
+        adAccountId: '11111111-1111-4111-8111-111111111111',
+        accountName: 'Fly High',
         platform: 'meta',
         state: 'problem',
         detail: 'Nenhum evento de lead nos últimos 3 dias com R$ 120,00 gastos.',
@@ -227,6 +229,8 @@ function buildOverview(overrides: Partial<DashboardOverview> = {}): DashboardOve
       },
       {
         key: 'spend_pacing',
+        adAccountId: '11111111-1111-4111-8111-111111111111',
+        accountName: 'Fly High',
         platform: 'meta',
         state: 'ok',
         detail: 'Gasto 4% acima do previsto para o mês.',
@@ -626,11 +630,49 @@ describe('the overview', () => {
     renderAt();
     const health = screen.getByRole('region', { name: 'Saúde da conta' });
     expect(within(health).getByText('Problema')).toBeTruthy();
-    expect(within(health).getByText('Conversões medindo')).toBeTruthy();
+    expect(within(health).getByText(/Conversões medindo/)).toBeTruthy();
     expect(within(health).getByText(/Confira o pixel e a CAPI/)).toBeTruthy();
     expect(within(health).getByText('Em ordem')).toBeTruthy();
     // No action when nothing is needed.
     expect(within(health).getAllByText(/O que fazer:/)).toHaveLength(1);
+    // Each line says which account it answers for: two Meta accounts used to
+    // share the same row key and one of them silently disappeared.
+    expect(within(health).getAllByText(/— Fly High/)).toHaveLength(2);
+  });
+
+  it('shows both Meta accounts apart, and a dash instead of a healthy-looking empty health', () => {
+    const errors = vi.spyOn(console, 'error').mockImplementation(() => {});
+    try {
+      data.overview = buildOverview({
+        health: [
+          ...(buildOverview().health as DashboardOverview['health']),
+          {
+            key: 'spend_pacing',
+            adAccountId: '22222222-2222-4222-8222-222222222222',
+            accountName: 'Segunda conta',
+            platform: 'meta',
+            state: 'attention',
+            detail: 'Gasto 30% abaixo do previsto para o mês.',
+            action: 'Reveja os orçamentos diários.',
+          },
+        ],
+      });
+      renderAt();
+      const health = screen.getByRole('region', { name: 'Saúde da conta' });
+      // Two accounts, two "Ritmo de gasto" rows: the same key and platform back
+      // both, so the row key must carry the account.
+      expect(within(health).getAllByText(/Ritmo de gasto/)).toHaveLength(2);
+      expect(within(health).getByText(/Ritmo de gasto — Segunda conta/)).toBeTruthy();
+      const duplicateKey = errors.mock.calls.some((call) => String(call[0]).includes('same key'));
+      expect(duplicateKey).toBe(false);
+
+      cleanup();
+      data.overview = buildOverview({ health: [] });
+      renderAt();
+      expect(screen.getByText('— Nenhuma conta de anúncios ativa para medir.')).toBeTruthy();
+    } finally {
+      errors.mockRestore();
+    }
   });
 });
 
