@@ -492,13 +492,21 @@ export const adsRoutes: FastifyPluginAsync = async (app) => {
       const media = parsed.data.variations.map(variationMedia);
       const creativeIds = [...new Set(media.flatMap((item) => item.creativeIds))];
       const videoIds = [...new Set(media.flatMap((item) => item.videoIds))];
+      // Only media this person uploaded: an id from another author's file is
+      // not "ours", even when the id is valid.
+      const uploadedBy = request.session.actor.employeeId;
       const known =
         creativeIds.length === 0
           ? []
           : await db
               .select({ id: adCreativeUploads.id })
               .from(adCreativeUploads)
-              .where(inArray(adCreativeUploads.id, creativeIds));
+              .where(
+                and(
+                  inArray(adCreativeUploads.id, creativeIds),
+                  eq(adCreativeUploads.uploadedBy, uploadedBy),
+                ),
+              );
       if (known.length !== creativeIds.length) {
         return reply.status(400).send({
           error: 'creative_not_found',
@@ -511,7 +519,12 @@ export const adsRoutes: FastifyPluginAsync = async (app) => {
           : await db
               .select({ id: adVideoUploads.id })
               .from(adVideoUploads)
-              .where(inArray(adVideoUploads.id, videoIds));
+              .where(
+                and(
+                  inArray(adVideoUploads.id, videoIds),
+                  eq(adVideoUploads.uploadedBy, uploadedBy),
+                ),
+              );
       if (knownVideos.length !== videoIds.length) {
         return reply.status(400).send({
           error: 'video_not_found',
@@ -741,18 +754,29 @@ export const adsRoutes: FastifyPluginAsync = async (app) => {
       const media = parsed.data.variations.map(variationMedia);
       const creativeIds = media.flatMap((item) => item.creativeIds);
       const videoIds = media.flatMap((item) => item.videoIds);
+      const uploadedBy = request.session.actor.employeeId;
       const [images, videos] = await Promise.all([
         creativeIds.length
           ? db
               .select({ id: adCreativeUploads.id })
               .from(adCreativeUploads)
-              .where(inArray(adCreativeUploads.id, creativeIds))
+              .where(
+                and(
+                  inArray(adCreativeUploads.id, creativeIds),
+                  eq(adCreativeUploads.uploadedBy, uploadedBy),
+                ),
+              )
           : [],
         videoIds.length
           ? db
               .select({ id: adVideoUploads.id })
               .from(adVideoUploads)
-              .where(inArray(adVideoUploads.id, videoIds))
+              .where(
+                and(
+                  inArray(adVideoUploads.id, videoIds),
+                  eq(adVideoUploads.uploadedBy, uploadedBy),
+                ),
+              )
           : [],
       ]);
       if (images.length !== new Set(creativeIds).size || videos.length !== new Set(videoIds).size) {

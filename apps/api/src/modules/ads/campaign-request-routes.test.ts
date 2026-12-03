@@ -9,6 +9,7 @@ import {
   adAccounts,
   adCampaigns,
   adSets,
+  adVideoUploads,
   marketingAudienceProfiles,
   WINGS_TENANT_ID,
 } from '../../db/schema/index.js';
@@ -64,7 +65,7 @@ afterAll(async () => {
 });
 
 /** A new person of that role, logged in. Use `cookiesFor` to reuse the same person. */
-async function freshCookies(role: 'admin_master' | 'marketing' | 'vendedor_expansao') {
+async function freshSession(role: 'admin_master' | 'marketing' | 'vendedor_expansao') {
   const employee = await createEmployee(db, {
     role,
     sector:
@@ -77,7 +78,11 @@ async function freshCookies(role: 'admin_master' | 'marketing' | 'vendedor_expan
   });
   const token = login.cookies.find((c) => c.name === SESSION_COOKIE)?.value;
   if (!token) throw new Error('login failed in setup');
-  return { [SESSION_COOKIE]: token };
+  return { cookies: { [SESSION_COOKIE]: token }, employeeId: employee.id };
+}
+
+async function freshCookies(role: 'admin_master' | 'marketing' | 'vendedor_expansao') {
+  return (await freshSession(role)).cookies;
 }
 
 /**
@@ -545,6 +550,72 @@ describe('Google campaigns through the same request', () => {
   });
 });
 
+describe('media ownership', () => {
+  it('refuses a campaign request whose image or video belongs to another person', async () => {
+    const mine = await cookiesFor('marketing');
+    const { cookies: theirs, employeeId: theirEmployeeId } = await freshSession('marketing');
+
+    // Their image, then a request filed by someone else with its id.
+    const theirImage = (await upload(theirs, pngOf(1080, 1080))).json<{
+      creative: { id: string };
+    }>().creative.id;
+    const payload = await draft();
+    const withTheirImage = {
+      ...payload,
+      variations: [{ ...payload.variations[0], creativeId: theirImage }],
+    };
+    const refusedImage = await app.inject({
+      method: 'POST',
+      url: '/ads/campaign-requests',
+      cookies: mine,
+      payload: withTheirImage,
+    });
+    expect(refusedImage.statusCode).toBe(400);
+    expect(refusedImage.json()).toMatchObject({ error: 'creative_not_found' });
+
+    // Their video: the same refusal, with its own code.
+    const [theirVideo] = await db
+      .insert(adVideoUploads)
+      .values({
+        mimeType: 'video/mp4',
+        byteSize: 1_000,
+        sha256: randomBytes(32).toString('hex'),
+        storageKey: `${randomBytes(6).toString('hex')}.mp4`,
+        uploadedBy: theirEmployeeId,
+      })
+      .returning({ id: adVideoUploads.id });
+    const refusedVideo = await app.inject({
+      method: 'POST',
+      url: '/ads/campaign-requests',
+      cookies: mine,
+      payload: {
+        ...payload,
+        name: `${payload.name} vídeo`,
+        variations: [
+          {
+            creativeType: 'video',
+            videoId: theirVideo!.id,
+            headline: 'Leve a Wings',
+            primaryText: 'Fale com a gente.',
+            callToAction: 'LEARN_MORE',
+          },
+        ],
+      },
+    });
+    expect(refusedVideo.statusCode).toBe(400);
+    expect(refusedVideo.json()).toMatchObject({ error: 'video_not_found' });
+
+    // The same request, with media the requester uploaded, goes through.
+    const owned = await app.inject({
+      method: 'POST',
+      url: '/ads/campaign-requests',
+      cookies: mine,
+      payload: { ...payload, name: `${payload.name} dono` },
+    });
+    expect(owned.statusCode).toBe(201);
+  });
+});
+
 describe('saved drafts', () => {
   it('saves, lists, opens and deletes a draft without any request, approval or reservation', async () => {
     const cookies = await cookiesFor('marketing');
@@ -800,6 +871,18 @@ describe('POST /ads/add-ads', () => {
           url: '/ads/add-ads',
           cookies: marketing,
           payload: unknown,
+        })
+      ).statusCode,
+    ).toBe(400);
+
+    // A valid creative of someone else is not "ours" either.
+    expect(
+      (
+        await app.inject({
+          method: 'POST',
+          url: '/ads/add-ads',
+          cookies: await freshCookies('marketing'),
+          payload: body,
         })
       ).statusCode,
     ).toBe(400);
