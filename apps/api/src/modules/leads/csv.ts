@@ -24,8 +24,8 @@ import {
 import { and, asc, eq, or } from 'drizzle-orm';
 import { randomUUID } from 'node:crypto';
 import type { Database } from '../../db/client.js';
-import { crmStages, employees, leads } from '../../db/schema/index.js';
-import { addNote, changeLead, ensureStage, type Executor } from './crm.js';
+import { crmStages, leads } from '../../db/schema/index.js';
+import { addNote, changeLead, ensureStage, sellersByEmail, type Executor } from './crm.js';
 import { brandsOnSale } from './deal.js';
 import {
   ForeignLeadError,
@@ -258,11 +258,8 @@ export async function runImport(db: Database, input: ImportInput): Promise<CsvIm
   const defaultBrand = input.brandClientId
     ? brands.find((brand) => brand.clientId === input.brandClientId)
     : undefined;
-  const sellers = await db
-    .select({ id: employees.id, email: employees.email })
-    .from(employees)
-    .where(eq(employees.status, 'active'));
-  const sellerByEmail = new Map(sellers.map((seller) => [seller.email.toLowerCase(), seller.id]));
+  // The "Dono" column names only who may own a deal: an active employee with a sales role.
+  const sellerByEmail = await sellersByEmail(db);
   const stageCache = new Map<string, { id: string; name: string; position: number }>();
 
   for (const row of rows) {
@@ -307,7 +304,7 @@ export async function runImport(db: Database, input: ImportInput): Promise<CsvIm
         report.skipped++;
         report.errors.push({
           line: row.line,
-          message: 'Dono não encontrado entre os funcionários ativos.',
+          message: 'Dono não é vendedor ativo.',
         });
         continue;
       }
