@@ -37,6 +37,9 @@ export function deepMerge<T extends Record<string, unknown>, U extends Record<st
 	return output;
 }
 
+/** Names that would change a prototype instead of writing a value; never followed. @internal */
+const RESERVED_PATH_KEYS = new Set(["__proto__", "constructor", "prototype"]);
+
 /**
  * Set a nested value on an object using dot notation.
  * e.g., setNestedValue(obj, "asset.src", "value") sets obj.asset.src = "value"
@@ -44,6 +47,10 @@ export function deepMerge<T extends Record<string, unknown>, U extends Record<st
  */
 export function setNestedValue(obj: unknown, path: string, value: unknown): void {
 	const parts = path.split(".");
+	// The path comes from outside (a merge field's property path); a reserved
+	// segment would write onto Object.prototype and reach every object on the page.
+	if (parts.some(part => RESERVED_PATH_KEYS.has(part))) return;
+
 	let current: unknown = obj;
 	for (let i = 0; i < parts.length - 1; i += 1) {
 		if (current === null || current === undefined || typeof current !== "object") return;
