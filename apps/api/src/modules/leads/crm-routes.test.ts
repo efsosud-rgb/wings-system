@@ -640,3 +640,40 @@ describe('the kanban', () => {
     expect(lead.json<{ lead: Lead }>().lead.work.stage).toBe('Novo Contato');
   });
 });
+
+describe('the CSV import owner (056-A02)', () => {
+  it('refuses an Admin importing to their own name, and keeps a seller’s own import on the seller', async () => {
+    const admin = await sessionFor('admin_master');
+    const imported = await app.inject({
+      method: 'POST',
+      url: '/leads/import',
+      cookies: admin.cookies,
+      payload: {
+        csv: 'Nome;Telefone\nDo Admin;21999990099',
+        mapping: { Nome: 'name', Telefone: 'phone' },
+        pipeline: 'expansao',
+        ownerEmployeeId: admin.employeeId,
+      },
+    });
+    expect(imported.statusCode).toBe(400);
+    expect(
+      await db.query.leads.findFirst({ where: eq(leads.phone, '5521999990099') }),
+    ).toBeUndefined();
+    // A seller's own import still lands on the seller.
+    const bySeller = await app.inject({
+      method: 'POST',
+      url: '/leads/import',
+      cookies: sellerB.cookies,
+      payload: {
+        csv: 'Nome;Telefone\nDa Vendedora;21999990098',
+        mapping: { Nome: 'name', Telefone: 'phone' },
+        pipeline: 'expansao',
+      },
+    });
+    expect(bySeller.statusCode).toBe(201);
+    expect(
+      (await db.query.leads.findFirst({ where: eq(leads.phone, '5521999990098') }))
+        ?.ownerEmployeeId,
+    ).toBe(sellerB.employeeId);
+  });
+});
