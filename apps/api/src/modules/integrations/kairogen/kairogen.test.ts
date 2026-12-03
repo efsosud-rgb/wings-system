@@ -10,7 +10,7 @@ import { loadEnv } from '../../../env.js';
 import { createSecretBox } from '../../../lib/secret-box.js';
 import { createTestDatabase, type TestDatabase } from '../../../test/db.js';
 import { createEmployee, TEST_CPF_KEY, TEST_INDEX_KEY } from '../../../test/factories.js';
-import { planOf } from '../../media/providers/kairogen.js';
+import { kairogenProvider, planOf } from '../../media/providers/kairogen.js';
 import { fakeKairogen } from './fake-kairogen.js';
 import { callKairogen, creditsFrom, kairogenDepsOf, pollConnection } from './service.js';
 
@@ -243,6 +243,18 @@ describe('connecting by device flow', () => {
     await expect(callKairogen(deps, 'get_credits')).rejects.toMatchObject({
       code: 'unauthorized',
     });
+    // The media provider itself asks "is it connected?" per company: their row must not
+    // make our media available, list their models or report their balance.
+    const provider = kairogenProvider({
+      kairogen: deps,
+      db,
+      brlPerCredit: 0.25,
+      monthlyCredits: 60,
+    });
+    const ctx = { db, now: () => new Date() };
+    expect(await provider.availability(ctx)).toMatchObject({ available: false });
+    expect(await provider.listModels(ctx)).toEqual([]);
+    expect(await provider.balance(ctx)).toBeNull();
     const card = statusOf(
       await app.inject({ url: '/integrations/kairogen', cookies: admin.cookies }),
     );
@@ -410,6 +422,14 @@ describe('connecting by authorization code with PKCE', () => {
       cookies: admin.cookies,
     });
     expect(forgedSameLength.headers.location).toContain('kairogen=erro');
+    // Same UTF-16 length, one byte longer: a length guard measured in characters
+    // would let it through and `timingSafeEqual` would throw (500) instead of refusing.
+    const forgedMultibyte = await app.inject({
+      url: `/integrations/kairogen/callback?code=${approved.code}&state=${'x'.repeat(approved.state.length - 1)}%C3%A9&iss=https://api.kairogen.ai`,
+      cookies: admin.cookies,
+    });
+    expect(forgedMultibyte.statusCode).toBe(302);
+    expect(forgedMultibyte.headers.location).toContain('kairogen=erro');
     const wrongIssuer = await app.inject({
       url: `/integrations/kairogen/callback?code=${approved.code}&state=${approved.state}&iss=https://evil.example`,
       cookies: admin.cookies,

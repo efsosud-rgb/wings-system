@@ -92,6 +92,17 @@ type Row = typeof integrationConnections.$inferSelect;
 
 const nowOf = (deps: KairogenDeps) => deps.now?.() ?? new Date();
 
+/**
+ * Constant-time comparison of two secrets. The length guard is on the same unit
+ * on both sides (UTF-8 bytes): a multibyte character would pass a `string.length`
+ * guard and make `timingSafeEqual` throw on buffers of different sizes.
+ */
+function sameSecret(given: string, expected: string): boolean {
+  const a = Buffer.from(given);
+  const b = Buffer.from(expected);
+  return a.length === b.length && timingSafeEqual(a, b);
+}
+
 async function row(db: Database): Promise<Row | null> {
   const found = await db.query.integrationConnections.findFirst({
     where: and(
@@ -338,11 +349,7 @@ export async function completeCodeFlow(
   const server = await discover(deps.fetch);
   // `state` ties the answer to the request we made; `iss` to the server we asked.
   // `state` is secret, so it is compared in constant time, never byte by byte.
-  if (
-    pending.state === null ||
-    input.state.length !== Buffer.byteLength(pending.state) ||
-    !timingSafeEqual(Buffer.from(input.state), Buffer.from(pending.state))
-  ) {
+  if (pending.state === null || !sameSecret(input.state, pending.state)) {
     throw new OAuthError('invalid_grant', 'A resposta não corresponde ao pedido feito.');
   }
   // Kairogen always sends `iss` (`authorization_response_iss_parameter_supported`),
