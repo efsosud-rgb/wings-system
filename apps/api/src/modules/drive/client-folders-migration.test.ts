@@ -70,7 +70,12 @@ async function folder(path: string) {
   return row;
 }
 
-async function putFile(path: string, name: string, clientId: string | null = null) {
+async function putFile(
+  path: string,
+  name: string,
+  clientId: string | null = null,
+  storageKey = `drive/2026-09/${name}`,
+) {
   const [row] = await db
     .insert(driveFiles)
     .values({
@@ -78,7 +83,7 @@ async function putFile(path: string, name: string, clientId: string | null = nul
       name,
       mimeType: 'application/pdf',
       byteSize: 3,
-      storageKey: `drive/2026-09/${name}`,
+      storageKey,
       ownerId,
       clientId,
     })
@@ -150,7 +155,13 @@ beforeAll(async () => {
     'proposta.pdf',
   );
   // Same name, landing in the same place (07 Comercial): nothing may be overwritten.
-  files.proposalToo = await putFile('/Comercial/Clientes/03. Padaria Aurora', 'proposta.pdf');
+  // Two files may share a display name; each one is a different stored object.
+  files.proposalToo = await putFile(
+    '/Comercial/Clientes/03. Padaria Aurora',
+    'proposta.pdf',
+    null,
+    'drive/2026-09/proposta-comercial.pdf',
+  );
   files.closed = await putFile('/Formatação/Jurídico/Clientes/04. Loja Fechada', 'distrato.pdf');
 }, 60_000);
 

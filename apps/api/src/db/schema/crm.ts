@@ -271,6 +271,7 @@ export const crmContacts = pgTable(
 export const leadContacts = pgTable(
   'lead_contacts',
   {
+    tenantId: tenantId(),
     leadId: uuid('lead_id')
       .notNull()
       .references(() => leads.id),

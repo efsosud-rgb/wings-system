@@ -70,6 +70,7 @@ export const crmSequences = pgTable(
 export const crmSequenceSteps = pgTable(
   'crm_sequence_steps',
   {
+    tenantId: tenantId(),
     id: uuid('id').primaryKey().defaultRandom(),
     sequenceId: uuid('sequence_id')
       .notNull()
@@ -267,6 +268,7 @@ export const crmNotifications = pgTable(
 
 /** How long a deal may sit in a stage before the panel warns; a stage without a row uses CRM_STAGE_STUCK_DAYS. */
 export const crmStageLimits = pgTable('crm_stage_limits', {
+  tenantId: tenantId(),
   stageId: uuid('stage_id')
     .primaryKey()
     .references(() => crmStages.id),
