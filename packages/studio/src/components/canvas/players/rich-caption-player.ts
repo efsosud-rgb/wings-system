@@ -2,6 +2,8 @@ import { Player, PlayerType } from "@canvas/players/player";
 import { Edit } from "@core/edit-session";
 import { parseFontFamily, resolveFontPath, getFontDisplayName } from "@core/fonts/font-config";
 import { extractFontNames, isGoogleFontUrl } from "@core/fonts/font-utils";
+import { fetchFontBytes } from "@core/fonts/font-fetch";
+import { checkUrlAllowed } from "@core/shared/url-policy";
 import { isAliasReference } from "@core/timing/types";
 import { type Size, type Vector } from "@layouts/geometry";
 import { RichCaptionAssetSchema, type RichCaptionAsset, type ResolvedClip } from "@schemas";
@@ -337,6 +339,13 @@ export class RichCaptionPlayer extends Player {
 	}
 
 	private async fetchAndParseSubtitle(src: string): Promise<WordTiming[]> {
+		// The SRT address comes from the project; a foreign or hand-edited one must
+		// not make this browser request an intranet host.
+		const policy = checkUrlAllowed(src, "subtitle");
+		if (!policy.allowed) {
+			throw new Error(`Subtitle address refused: ${policy.reason ?? "not an https address"}`);
+		}
+
 		const controller = new AbortController();
 		const timeoutId = setTimeout(() => controller.abort(), SUBTITLE_FETCH_TIMEOUT_MS);
 		try {

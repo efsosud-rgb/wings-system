@@ -504,6 +504,23 @@ describe("RichCaptionPlayer", () => {
 			errorSpy.mockRestore();
 		});
 
+		it("refuses a subtitle address that is not a public https URL (131-A02)", async () => {
+			const errorSpy = vi.spyOn(console, "error").mockImplementation();
+
+			for (const src of ["javascript:alert(1)", "http://10.0.0.5/x.srt", "http://169.254.169.254/latest"]) {
+				const asset = createAsset({ src, words: undefined } as Partial<RichCaptionAsset>);
+				const player = new RichCaptionPlayer(createMockEdit(), createClip(asset));
+				await player.load();
+
+				// @ts-expect-error accessing private property
+				expect(player.loadComplete).toBe(false);
+			}
+
+			// Nothing was requested for a refused address.
+			expect(mockFetch).not.toHaveBeenCalled();
+			errorSpy.mockRestore();
+		});
+
 		it("sets pauseThreshold to 5 when loading from SRT src", async () => {
 			const asset = createAsset({ src: "https://cdn.test/captions.srt", words: undefined } as Partial<RichCaptionAsset>);
 			const edit = createMockEdit();
