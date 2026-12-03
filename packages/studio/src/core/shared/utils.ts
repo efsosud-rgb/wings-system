@@ -1,3 +1,5 @@
+import { checkUrlAllowed } from "./url-policy";
+
 /** @internal */
 function isObject(item: unknown): item is Record<string, unknown> {
 	return Boolean(item && typeof item === "object" && !Array.isArray(item));
@@ -178,12 +180,11 @@ export interface UrlValidationResult {
  * @internal
  */
 export async function validateAssetUrl(url: string): Promise<UrlValidationResult> {
-	// Basic URL format validation
-	try {
-		// eslint-disable-next-line no-new -- URL constructor validates format
-		new URL(url);
-	} catch {
-		return { valid: false, error: "Invalid URL format" };
+	// Same address rule as every other external value: https only, no intranet.
+	// Without it the editor's HEAD request would probe the user's inner network.
+	const policy = checkUrlAllowed(url, "media");
+	if (!policy.allowed) {
+		return { valid: false, error: policy.reason ?? "Invalid URL format" };
 	}
 
 	// Check accessibility via HEAD request
