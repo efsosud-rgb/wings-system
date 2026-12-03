@@ -122,6 +122,9 @@ export async function markSuspectsAround(
     .from(leads)
     .where(
       and(
+        // The burst is a page's or, with no page, a client's own arrivals: another client's leads
+        // are never marked from this one (061-A02).
+        eq(leads.clientId, lead.clientId),
         lead.landingPage
           ? eq(leads.landingPage, lead.landingPage)
           : and(isNull(leads.landingPage), eq(leads.source, lead.source)),
