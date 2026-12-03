@@ -865,6 +865,8 @@ export const nucleoRoutes: FastifyPluginAsync = async (app) => {
       ownerEmployeeId: owner,
       actorEmployeeId: actor,
       canAssign: canChangeLeadOwner(request.session.actor),
+      // A seller's file naming a company: only one they already see (059-A01).
+      companyVisibleTo: own,
       canManageStages: app.can(request, 'crm.manage'),
     });
     await writeAudit(db, {

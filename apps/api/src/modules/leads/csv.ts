@@ -28,6 +28,7 @@ import { crmStages, leads } from '../../db/schema/index.js';
 import { addNote, changeLead, ensureStage, sellersByEmail, type Executor } from './crm.js';
 import { brandsOnSale } from './deal.js';
 import {
+  CompanyHiddenError,
   ForeignLeadError,
   NumberInAttendanceError,
   upsertLead,
@@ -232,6 +233,8 @@ export interface ImportInput {
    * to nobody's) is skipped: nothing of that lead is read, changed or shown.
    */
   canAssign: boolean;
+  /** A seller's own scope: a company named in the file must be one they already see (059-A01). */
+  companyVisibleTo?: string;
   /** Whether the caller may add stages to a funnel (`crm.manage`); when not, a file's stage must exist. */
   canManageStages: boolean;
 }
@@ -340,16 +343,20 @@ export async function runImport(db: Database, input: ImportInput): Promise<CsvIm
           detail: { batchId, line: row.line },
         },
         mergeOnlyIfOwnedBy: input.canAssign ? undefined : input.actorEmployeeId,
+        // The spreadsheet's "Empresa" column is a name by hand too (059-A01).
+        companyVisibleTo: input.companyVisibleTo,
       });
     } catch (error) {
-      if (!(error instanceof ForeignLeadError)) throw error;
+      if (!(error instanceof ForeignLeadError || error instanceof CompanyHiddenError)) throw error;
       report.skipped++;
       report.errors.push({
         line: row.line,
         message:
-          error instanceof NumberInAttendanceError
-            ? 'Esta pessoa já está em atendimento (Sofia ou equipe) e ainda não tem negociação.'
-            : 'Já existe uma negociação com este telefone ou e-mail.',
+          error instanceof CompanyHiddenError
+            ? 'Empresa não encontrada.'
+            : error instanceof NumberInAttendanceError
+              ? 'Esta pessoa já está em atendimento (Sofia ou equipe) e ainda não tem negociação.'
+              : 'Já existe uma negociação com este telefone ou e-mail.',
       });
       continue;
     }

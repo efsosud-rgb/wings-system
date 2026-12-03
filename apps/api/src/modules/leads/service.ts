@@ -76,6 +76,7 @@ import { activitiesOf } from './activities.js';
 import { announceNewLead } from './crm-alerts.js';
 import {
   attachLeadContact,
+  companyVisibleTo,
   contactOnForeignDeal,
   numberInAttendance,
   contactsOfLead,
@@ -300,6 +301,12 @@ export interface IncomingLead {
    * lead, or one nobody owns, throws `ForeignLeadError` and nothing is written or shown.
    */
   mergeOnlyIfOwnedBy?: string;
+  /**
+   * A seller (own scope) naming a company by hand: only one they already see is tied to the
+   * deal; a name in another team's deals answers `company_not_found` (059-A01). Undefined for a
+   * caller who sees every company, and for the doors where the person did not choose it.
+   */
+  companyVisibleTo?: string;
   /** An import (RD CRM) does not queue the paid research for every lead it brings. */
   skipResearch?: boolean;
   /**
@@ -551,6 +558,17 @@ export class ForeignLeadError extends Error {
 }
 
 /**
+ * A seller's deal naming a company of another team's deals (see `IncomingLead.companyVisibleTo`):
+ * the transaction is undone, so the found row keeps its gaps, and the answer is the same as an
+ * unknown name (059-A01).
+ */
+export class CompanyHiddenError extends Error {
+  constructor() {
+    super('company_hidden');
+  }
+}
+
+/**
  * A lead younger than this whose person fills the site form again sent the same form twice (a
  * double click, a retry on a slow network), not a person coming back: the answer stays on the
  * timeline, nobody is told and no return task is made (review of PR #13, 21/10/2026).
@@ -628,6 +646,26 @@ async function upsertLeadTx(db: Database, incoming: IncomingLead): Promise<Upser
     const phone = normalizeBrazilianPhone(incoming.phone);
     const email = normalizeEmail(incoming.email);
 
+    // A seller naming a company (059-A01): only one they already see is tied to the deal. A name
+    // that exists in another team's deals answers as an unknown one, and throwing undoes the
+    // found row's gap fill, so that team's record is left exactly as it was.
+    const companyFor = async () => {
+      if (!incoming.company?.name) return null;
+      const found = await findOrCreateCompany(
+        tx,
+        incoming.company,
+        incoming.event.actorEmployeeId ?? null,
+      );
+      if (
+        found &&
+        incoming.companyVisibleTo !== undefined &&
+        !found.created &&
+        !(await companyVisibleTo(tx, found.company.id, incoming.companyVisibleTo))
+      )
+        throw new CompanyHiddenError();
+      return found;
+    };
+
     // Two arrivals of the same person at once (webhook + import) must not both
     // create: each key is locked for the transaction, always in the same order.
     const keys = [
@@ -700,11 +738,7 @@ async function upsertLeadTx(db: Database, incoming: IncomingLead): Promise<Upser
     if (existing) {
       const patch = fillGaps(existing, incoming);
       if (!existing.companyId && incoming.company?.name) {
-        const company = await findOrCreateCompany(
-          tx,
-          incoming.company,
-          incoming.event.actorEmployeeId ?? null,
-        );
+        const company = await companyFor();
         if (company) patch.companyId = company.company.id;
       }
       const [updated] = await tx
@@ -765,9 +799,7 @@ async function upsertLeadTx(db: Database, incoming: IncomingLead): Promise<Upser
       distribute && pipeline && !incoming.ownerEmployeeId
         ? await nextInRotation(tx, pipeline)
         : null;
-    const company = incoming.company?.name
-      ? await findOrCreateCompany(tx, incoming.company, incoming.event.actorEmployeeId ?? null)
-      : null;
+    const company = await companyFor();
     const [created] = await tx
       .insert(leads)
       .values({

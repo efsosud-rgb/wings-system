@@ -1,8 +1,10 @@
 import { SESSION_COOKIE, WINGS_CLIENT_ID, type RoleKey } from '@wings/shared';
+import { eq } from 'drizzle-orm';
 import type { FastifyInstance } from 'fastify';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { buildApp } from '../../app.js';
 import type { Database } from '../../db/client.js';
+import { leads } from '../../db/schema/index.js';
 import { loadEnv } from '../../env.js';
 import { createTestDatabase, type TestDatabase } from '../../test/db.js';
 import { createEmployee, TEST_CPF_KEY, TEST_INDEX_KEY } from '../../test/factories.js';
@@ -125,5 +127,64 @@ describe("another team's company cannot be named, by id or by name", () => {
       companyName: companyA.name,
     });
     expect(deal.statusCode).toBe(200);
+  });
+
+  it('creating a deal (Criar negociação / Negócio rápido) refuses the other company by name', async () => {
+    const before = await call(admin, 'GET', `/crm/companies/${companyB.id}`);
+    const created = await call(sellerA, 'POST', '/leads', {
+      name: 'Negócio por nome',
+      phone: '21999990003',
+      companyName: companyB.name,
+    });
+    // The same answer an unknown name gets: nothing tells a seller the company exists elsewhere.
+    expect(created.statusCode).toBe(400);
+    expect(created.json<{ error: string }>().error).toBe('company_not_found');
+    expect(created.body).not.toContain(companyB.id);
+    expect(created.body).not.toContain('Beta');
+    // Nothing was written: no new deal, and the other team's company is byte-for-byte as it was.
+    expect(
+      await db.query.leads.findFirst({ where: eq(leads.phone, '5521999990003') }),
+    ).toBeUndefined();
+    const after = await call(admin, 'GET', `/crm/companies/${companyB.id}`);
+    expect(after.json()).toEqual(before.json());
+  });
+
+  it("creating a deal naming a company the seller's own leads already use still works", async () => {
+    const created = await call(sellerA, 'POST', '/leads', {
+      name: 'Negócio do meu time',
+      phone: '21999990004',
+      companyName: companyA.name,
+    });
+    expect(created.statusCode).toBe(201);
+    expect(created.json<LoadedLead>().lead.company?.id).toBe(companyA.id);
+
+    // An admin (every company) keeps naming any company, the other team's included.
+    const byAdmin = await call(admin, 'POST', '/leads', {
+      name: 'Negócio do Admin',
+      phone: '21999990005',
+      companyName: companyB.name,
+    });
+    expect(byAdmin.statusCode).toBe(201);
+    expect(byAdmin.json<LoadedLead>().lead.company?.id).toBe(companyB.id);
+  });
+
+  it("a seller's spreadsheet naming the other team's company is skipped, with nothing written", async () => {
+    const before = await call(admin, 'GET', `/crm/companies/${companyB.id}`);
+    const run = await call(sellerA, 'POST', '/leads/import', {
+      csv: `Nome;Telefone;Empresa\nImportado;21999990006;${companyB.name}`,
+      mapping: { Nome: 'name', Telefone: 'phone', Empresa: 'company' },
+      pipeline: 'expansao',
+    });
+    expect(run.statusCode).toBe(201);
+    expect(run.json<{ created: number; errors: { message: string }[] }>()).toMatchObject({
+      created: 0,
+      errors: [{ message: 'Empresa não encontrada.' }],
+    });
+    expect(
+      await db.query.leads.findFirst({ where: eq(leads.phone, '5521999990006') }),
+    ).toBeUndefined();
+    expect((await call(admin, 'GET', `/crm/companies/${companyB.id}`)).json()).toEqual(
+      before.json(),
+    );
   });
 });

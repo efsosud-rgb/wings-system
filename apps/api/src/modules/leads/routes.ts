@@ -32,6 +32,7 @@ import { activeClient, toClient } from '../clients/routes.js';
 import { assignableOwner, changeLead } from './crm.js';
 import {
   brandOfLink,
+  CompanyHiddenError,
   enqueueResearch,
   ForeignLeadError,
   NumberInAttendanceError,
@@ -159,9 +160,16 @@ export const leadRoutes: FastifyPluginAsync = async (app) => {
           ownerEmployeeId,
           // A seller's new lead never merges into somebody else's (or nobody's): same phone or e-mail is refused.
           mergeOnlyIfOwnedBy: leadOwnerFilter(request.session.actor, 'leads.write'),
+          // By name too, a seller only names a company they already see (059-A01).
+          companyVisibleTo: leadOwnerFilter(request.session.actor, 'leads.write'),
           event: { kind: 'lead.created_manually', actorEmployeeId: actor },
         });
       } catch (error) {
+        // A company of another team answers as an unknown one, the same as the deal's edit (059-A01).
+        if (error instanceof CompanyHiddenError)
+          return reply
+            .status(400)
+            .send({ error: 'company_not_found', message: 'Empresa não encontrada.' });
         // "Already on another owner's deal" and "someone is attending the number" answer the same
         // thing: a different answer would tell the caller which people are in the base (060-A01).
         if (error instanceof NumberInAttendanceError || error instanceof ForeignLeadError)
