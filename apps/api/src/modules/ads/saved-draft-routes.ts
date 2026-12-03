@@ -1,5 +1,5 @@
 import { campaignDraftSchema, type SavedCampaignDraft } from '@wings/shared';
-import { desc, eq } from 'drizzle-orm';
+import { and, desc, eq } from 'drizzle-orm';
 import type { FastifyPluginAsync } from 'fastify';
 import { z } from 'zod';
 import { adCampaignSavedDrafts, employees } from '../../db/schema/index.js';
@@ -118,9 +118,16 @@ export const savedDraftRoutes: FastifyPluginAsync = async (app) => {
       if (!params.success) {
         return reply.status(404).send({ error: 'not_found', message: 'Rascunho não encontrado.' });
       }
+      // A draft is its author's to delete: the list shows every draft's id and
+      // author, so the id alone must not be enough to destroy someone's work.
       const deleted = await db
         .delete(adCampaignSavedDrafts)
-        .where(eq(adCampaignSavedDrafts.id, params.data.id))
+        .where(
+          and(
+            eq(adCampaignSavedDrafts.id, params.data.id),
+            eq(adCampaignSavedDrafts.createdBy, request.session.actor.employeeId),
+          ),
+        )
         .returning({ id: adCampaignSavedDrafts.id });
       if (deleted.length === 0) {
         return reply.status(404).send({ error: 'not_found', message: 'Rascunho não encontrado.' });

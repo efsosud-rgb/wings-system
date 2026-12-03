@@ -63,7 +63,8 @@ afterAll(async () => {
   await harness?.drop();
 });
 
-async function cookiesFor(role: 'admin_master' | 'marketing' | 'vendedor_expansao') {
+/** A new person of that role, logged in. Use `cookiesFor` to reuse the same person. */
+async function freshCookies(role: 'admin_master' | 'marketing' | 'vendedor_expansao') {
   const employee = await createEmployee(db, {
     role,
     sector:
@@ -77,6 +78,19 @@ async function cookiesFor(role: 'admin_master' | 'marketing' | 'vendedor_expansa
   const token = login.cookies.find((c) => c.name === SESSION_COOKIE)?.value;
   if (!token) throw new Error('login failed in setup');
   return { [SESSION_COOKIE]: token };
+}
+
+/**
+ * One person per role for the whole suite: the image uploader and the person
+ * filing the request must be the same, since a creative is its uploader's.
+ */
+const sessions = new Map<string, Record<string, string>>();
+async function cookiesFor(role: 'admin_master' | 'marketing' | 'vendedor_expansao') {
+  const existing = sessions.get(role);
+  if (existing) return existing;
+  const created = await freshCookies(role);
+  sessions.set(role, created);
+  return created;
 }
 
 /** The smallest thing the header reader accepts as a PNG of the given size. */
@@ -602,6 +616,37 @@ describe('saved drafts', () => {
         })
       ).statusCode,
     ).toBe(403);
+  });
+
+  it('deletes a draft only for the person who saved it', async () => {
+    const author = await cookiesFor('marketing');
+    const payload = {
+      ...(await draft()),
+      name: `Rascunho de outra pessoa ${randomBytes(3).toString('hex')}`,
+    };
+    const saved = await app.inject({
+      method: 'POST',
+      url: '/ads/saved-drafts',
+      cookies: author,
+      payload: { draft: payload },
+    });
+    expect(saved.statusCode).toBe(201);
+    const { id } = saved.json<{ id: string }>();
+
+    // The list shows the id to everyone; deleting it must still be the author's.
+    const other = await freshCookies('marketing');
+    expect(
+      (await app.inject({ method: 'DELETE', url: `/ads/saved-drafts/${id}`, cookies: other }))
+        .statusCode,
+    ).toBe(404);
+    expect((await app.inject({ url: `/ads/saved-drafts/${id}`, cookies: author })).statusCode).toBe(
+      200,
+    );
+
+    expect(
+      (await app.inject({ method: 'DELETE', url: `/ads/saved-drafts/${id}`, cookies: author }))
+        .statusCode,
+    ).toBe(204);
   });
 });
 
