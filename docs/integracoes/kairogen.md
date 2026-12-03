@@ -91,9 +91,9 @@ Regras endurecidas na auditoria de 04/11/2026 (d-t101):
 
 - **Quem conectou, na auditoria.** O `_connected` registra quem **iniciou** o fluxo (o mesmo `connectedBy` do cartão); se outra pessoa concluiu pelo navegador ou pelo `poll`, o id dela vai em `finishedBy` no metadado.
 - **Conectar já conectado é recusado.** `startConnection` responde 409 `already_connected` quando o estado é `connected`: um clique não pode tirar o token de quem usa a mídia. Tokens deixados por um fluxo abandonado são apagados antes de um novo.
-- **Uma empresa por linha.** Toda leitura de `integration_connections` filtra por `tenant_id` além de `provider`, inclusive a seleção de mídia (`planOf`).
-- **`state` e `iss`.** O `state` é comparado em tempo constante (`timingSafeEqual`, buffers do mesmo tamanho). O `iss` é obrigatório no retorno por código: o Kairogen declara `authorization_response_iss_parameter_supported`.
-- **Texto do provedor fica no log.** Recusa de registro ou do device flow mostra frase fixa por código; saldo ausente vira o código `sem_saldo_na_resposta`, nunca o texto do Kairogen na tela.
+- **Uma empresa por linha.** Toda leitura de `integration_connections` filtra por `tenant_id` além de `provider` (`service.ts`, `planOf`, `connectedState` e a faixa do painel de anúncios).
+- **`state` e `iss`.** O `state` é comparado em tempo constante (`timingSafeEqual`), com a guarda de tamanho em bytes UTF-8 dos dois lados. O `iss` é obrigatório no retorno por código: o Kairogen declara `authorization_response_iss_parameter_supported`.
+- **Texto do provedor fica fora da tela.** Recusa de registro ou do device flow mostra frase fixa por código; saldo ausente vira o código `sem_saldo_na_resposta`, nunca o texto do Kairogen na tela (o texto do provedor também não vai para log).
 
 **Parâmetros da estimativa na geração** (2026-09-24, GENERATION_QUOTE_MISMATCH no staging com gpt-image-2 em 2K: estimou 5, cobraria 3). `estimate_cost` declara `resolution` no topo; `generate_image` não, e o Kairogen descarta chave não declarada. Agora a geração reenvia exatamente os `priceArgs` guardados na estimativa, cada um onde a ferramenta lê (`pricedArgsFor`): chave declarada no topo, o resto em `extra_params`. O teste compara, chave por chave, o que foi estimado e o que foi enviado (`pricedParamsOf`). Parâmetro fora do `param_schema` do modelo é recusado antes de qualquer cartão, com a lista dos aceitos.
 

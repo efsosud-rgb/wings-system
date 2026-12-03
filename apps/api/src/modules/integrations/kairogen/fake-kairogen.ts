@@ -692,10 +692,6 @@ export function fakeKairogen(options: FakeKairogenOptions = {}) {
     decideDevice(decision: 'approved' | 'denied' | 'expired') {
       for (const deviceCode of state.devices.keys()) state.devices.set(deviceCode, decision);
     },
-    /** Puts the saved device code (ours, not the fake's word) at a decision, for one flow. */
-    decideDeviceCode(deviceCode: string, decision: 'approved' | 'denied' | 'expired') {
-      state.devices.set(deviceCode, decision);
-    },
     /** Every access token stops working, as after a revocation on Kairogen's side. */
     expireAccessTokens() {
       state.accessTokens.clear();

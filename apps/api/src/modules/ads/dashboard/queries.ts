@@ -46,6 +46,7 @@ import {
   insightRuns,
   integrationConnections,
   mediaCreditLedger,
+  WINGS_TENANT_ID,
 } from '../../../db/schema/index.js';
 import type { Env } from '../../../env.js';
 import { getPeriodState } from '../budget-guard.js';
@@ -481,7 +482,12 @@ async function kairogenStrip(
   const [connection] = await db
     .select({ state: integrationConnections.state })
     .from(integrationConnections)
-    .where(eq(integrationConnections.provider, 'kairogen'))
+    .where(
+      and(
+        eq(integrationConnections.tenantId, WINGS_TENANT_ID),
+        eq(integrationConnections.provider, 'kairogen'),
+      ),
+    )
     .limit(1);
   const rows = await db
     .select({

@@ -28,6 +28,7 @@ import {
   ingestRuns,
   integrationConnections,
   mediaCreditLedger,
+  tenants,
 } from '../../../db/schema/index.js';
 import { loadEnv } from '../../../env.js';
 import { createTestDatabase, type TestDatabase } from '../../../test/db.js';
@@ -482,6 +483,29 @@ describe('the overview', () => {
     // Half a dollar at the default R$ 5,50.
     expect(by.ai).toMatchObject({ unit: 'brl', configured: true, spent: 275, ceiling: null });
     expect(by.media).toMatchObject({ unit: 'brl', spent: 250, ceiling: 30_000, available: 29_750 });
+  });
+
+  it('reads the Kairogen strip of its own company only, never the first row of the table', async () => {
+    // Our own row goes away and another company's takes its place. A query by provider
+    // alone finds that one and would call the account configured; the tenant filter
+    // keeps it "não configurado". Restored afterwards, as the other tests read it.
+    const other = await db
+      .insert(tenants)
+      .values({ name: 'Outra Empresa', slug: `outra-${randomBytes(4).toString('hex')}` })
+      .returning({ id: tenants.id });
+    try {
+      await db.delete(integrationConnections);
+      await db.insert(integrationConnections).values({
+        tenantId: other[0]!.id,
+        provider: 'kairogen',
+        state: 'connected',
+      });
+      const overview = await read<DashboardOverview>('/ads/dashboard/overview', 'overview');
+      expect(overview.strips.find((strip) => strip.source === 'kairogen')?.configured).toBe(false);
+    } finally {
+      await db.delete(integrationConnections);
+      await db.insert(integrationConnections).values({ provider: 'kairogen', state: 'connected' });
+    }
   });
 
   it('says when the ingest job last ran, what failed and when the next one is due', async () => {
