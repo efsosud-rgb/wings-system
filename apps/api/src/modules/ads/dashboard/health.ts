@@ -85,7 +85,7 @@ export async function accountHealth(
   const [recent, last7, wornOut, fatigueAlerts, campaigns, spentLast24h] = await Promise.all([
     sumsByEntity(db, ids, 'campaign', addDays(today, -(CONVERSION_DAYS - 1)), today),
     sumsByEntity(db, ids, 'campaign', addDays(today, -(RESULTLESS_DAYS - 1)), today),
-    creatives(db, FATIGUE_DAYS, now).then((result) =>
+    creatives(db, FATIGUE_DAYS, now, ids).then((result) =>
       result.creatives.filter((creative) => creative.fatigue.wornOut),
     ),
     db
@@ -126,8 +126,9 @@ export async function accountHealth(
       ),
     );
 
-    // Creative fatigue.
-    const worn = wornOut.filter((creative) => creative.platform === platform);
+    // Creative fatigue: only this account's creatives. Matching by platform
+    // let one Meta account's worn-out creative answer for another's.
+    const worn = wornOut.filter((creative) => creative.adAccountId === account.id);
     const openAlerts = alertsByAccount.get(account.id) ?? 0;
     const fatigueCount = Math.max(worn.length, openAlerts);
     items.push({

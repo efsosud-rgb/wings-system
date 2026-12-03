@@ -359,6 +359,7 @@ function buildCreatives(): DashboardCreatives {
     ],
     creatives: [
       {
+        adAccountId: 'acc1',
         adExternalId: 'ad1',
         name: 'Reels 15s',
         campaignName: 'LEAD | FORMS',

@@ -496,6 +496,8 @@ export interface FatigueSignal {
 }
 
 export interface CreativePerformance {
+  /** Which mirrored account the ad belongs to: the same view mixes accounts. */
+  adAccountId: string;
   adExternalId: string;
   name: string;
   campaignName: string;
