@@ -400,6 +400,41 @@ describe('Regras de automação', () => {
     ).toHaveLength(0);
   });
 
+  it('a rule that changes the owner only hands the deal to a salesperson (056-A03)', async () => {
+    const created = await post('/crm/stages', { pipeline: 'expansao', name: 'Dono' });
+    expect(created.statusCode).toBe(201);
+    const target = created.json<{ stage: CrmStage }>().stage;
+    const outside = await createEmployee(db, { role: 'rh_dp', sector: 'diretoria' });
+    const rule = await post('/crm/automations/rules', {
+      pipeline: 'expansao',
+      stageId: target.id,
+      kind: 'change_owner',
+      config: { to: outside.id },
+    });
+    expect(rule.statusCode).toBe(201);
+
+    const lead = await newLead('5511911110012', null);
+    for (const payload of [{ ownerEmployeeId: seller.employeeId }, { stageId: target.id }]) {
+      const moved = await app.inject({
+        method: 'PATCH',
+        url: `/leads/${lead.id}`,
+        cookies: manager.cookies,
+        payload,
+      });
+      expect(moved.statusCode).toBe(200);
+    }
+    const [run] = await db
+      .select()
+      .from(crmAutomationRuns)
+      .where(
+        and(eq(crmAutomationRuns.leadId, lead.id), eq(crmAutomationRuns.kind, 'change_owner')),
+      );
+    expect(run).toMatchObject({ status: 'skipped', result: { reason: 'owner_inactive' } });
+    // The deal stays with the salesperson it had: nobody outside the funnel owns it.
+    const after = await db.query.leads.findFirst({ where: eq(leads.id, lead.id) });
+    expect(after?.ownerEmployeeId).toBe(seller.employeeId);
+  });
+
   it('sends no e-mail to the lead of an Expansão deal with a brand (brand_hidden), nothing in the outbox', async () => {
     const lead = await newLead('5511911110009', 'marca@exemplo.com.br', 'Marca Teste');
     const outcome = await sendTemplateToLead(db, {
