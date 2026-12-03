@@ -205,6 +205,8 @@ async function desempenhoCampanhas(ctx: ToolContext, raw: unknown): Promise<Tool
           const views = viewsOf.get(campaign.externalId) ?? 0;
           return {
             plataforma: account.platform,
+            /** Which account the id belongs to: platform ids repeat between accounts. */
+            conta_id: account.id,
             id_na_plataforma: campaign.externalId,
             nome: campaign.name,
             status: campaign.status,
@@ -271,18 +273,24 @@ async function conjuntosEAnuncios(ctx: ToolContext, raw: unknown): Promise<ToolO
   const args = z
     .object({
       id_da_campanha: z.string().trim().min(1).max(64),
+      conta_id: z.uuid().optional(),
       dias: z.number().int().min(1).max(90).default(7),
     })
     .parse(raw);
-  const campaign = await ctx.db.query.adCampaigns.findFirst({
-    where: eq(adCampaigns.externalId, args.id_da_campanha),
-  });
-  if (!campaign) {
+  const found = await lookupCampaign(ctx.db, args.id_da_campanha, args.conta_id);
+  if (!found.ok) {
     return {
-      result: { erro: 'Campanha não encontrada no espelho. Confira o id em desempenho_campanhas.' },
-      summary: 'Campanha não encontrada',
+      result: {
+        erro:
+          found.reason === 'ambiguous'
+            ? 'Este id existe em mais de uma conta. Informe conta_id (o conta_id de desempenho_campanhas).'
+            : 'Campanha não encontrada no espelho. Confira o id em desempenho_campanhas.',
+      },
+      summary:
+        found.reason === 'ambiguous' ? 'Campanha ambígua entre contas' : 'Campanha não encontrada',
     };
   }
+  const campaign = found.campaign;
 
   const since = daysAgo(ctx.now, args.dias);
   const [sets, ads, creatives, metrics] = await Promise.all([
@@ -694,6 +702,61 @@ function requestability(
   return { requestable: true, reason: null };
 }
 
+/**
+ * A mirrored campaign by the platform id, always within one account.
+ *
+ * Platform ids are per account: the same string can exist in two rows. With no
+ * account named, only a single match resolves; two matches are ambiguous and
+ * must never be guessed, because the change that follows moves money on
+ * whichever account was picked.
+ */
+export type CampaignLookup =
+  | {
+      ok: true;
+      campaign: {
+        id: string;
+        adAccountId: string;
+        externalId: string;
+        name: string;
+        dailyBudgetCents: number;
+        budgetLevel: typeof adCampaigns.$inferSelect.budgetLevel;
+        objective: string | null;
+        platform: string;
+      };
+    }
+  | { ok: false; reason: 'not_found' | 'ambiguous' };
+
+export async function lookupCampaign(
+  db: Database,
+  externalId: string,
+  adAccountId?: string,
+): Promise<CampaignLookup> {
+  const found = await db
+    .select({
+      id: adCampaigns.id,
+      adAccountId: adCampaigns.adAccountId,
+      externalId: adCampaigns.externalId,
+      name: adCampaigns.name,
+      dailyBudgetCents: adCampaigns.dailyBudgetCents,
+      budgetLevel: adCampaigns.budgetLevel,
+      objective: adCampaigns.objective,
+      platform: adAccounts.platform,
+    })
+    .from(adCampaigns)
+    .innerJoin(adAccounts, eq(adAccounts.id, adCampaigns.adAccountId))
+    .where(
+      and(
+        eq(adCampaigns.externalId, externalId),
+        adAccountId ? eq(adCampaigns.adAccountId, adAccountId) : undefined,
+        isNull(adAccounts.archivedAt),
+      ),
+    )
+    .limit(2);
+  if (found.length === 0) return { ok: false, reason: 'not_found' };
+  if (found.length > 1) return { ok: false, reason: 'ambiguous' };
+  return { ok: true, campaign: found[0]! };
+}
+
 export async function changeCard(
   db: Database,
   row: {
@@ -704,20 +767,9 @@ export async function changeCard(
   },
   payload: AgentChangeProposal,
 ): Promise<AgentChangeProposalCard | null> {
-  const [found] = await db
-    .select({
-      name: adCampaigns.name,
-      dailyBudgetCents: adCampaigns.dailyBudgetCents,
-      budgetLevel: adCampaigns.budgetLevel,
-      platform: adAccounts.platform,
-    })
-    .from(adCampaigns)
-    .innerJoin(adAccounts, eq(adAccounts.id, adCampaigns.adAccountId))
-    .where(
-      and(eq(adCampaigns.externalId, payload.campaignExternalId), isNull(adAccounts.archivedAt)),
-    );
-  if (!found) return null;
-  const verdict = requestability(payload, found, found.platform);
+  const found = await lookupCampaign(db, payload.campaignExternalId, payload.adAccountId);
+  if (!found.ok) return null;
+  const verdict = requestability(payload, found.campaign, found.campaign.platform);
   return {
     kind: 'change',
     id: row.id,
@@ -725,9 +777,10 @@ export async function changeCard(
     createdAt: row.createdAt.toISOString(),
     approvalId: row.approvalId,
     payload,
-    campaignName: found.name,
-    platform: found.platform,
-    currentDailyBudgetCents: found.budgetLevel === 'campaign' ? found.dailyBudgetCents : null,
+    campaignName: found.campaign.name,
+    platform: found.campaign.platform as AgentChangeProposalCard['platform'],
+    currentDailyBudgetCents:
+      found.campaign.budgetLevel === 'campaign' ? found.campaign.dailyBudgetCents : null,
     requestable: verdict.requestable,
     notRequestableReason: verdict.reason,
   };
@@ -763,6 +816,24 @@ async function proporAlteracao(ctx: ToolContext, raw: unknown): Promise<ToolOutc
   const parsed = agentChangeProposalSchema.safeParse(raw);
   if (!parsed.success) {
     return refuse(issuesOf(parsed.error), 'Proposta recusada: incompleta');
+  }
+  const found = await lookupCampaign(
+    ctx.db,
+    parsed.data.campaignExternalId,
+    parsed.data.adAccountId,
+  );
+  if (!found.ok) {
+    const ambiguous = found.reason === 'ambiguous';
+    return refuse(
+      [
+        ambiguous
+          ? 'campaignExternalId: este id existe em mais de uma conta. Informe adAccountId com o conta_id de desempenho_campanhas.'
+          : 'campaignExternalId: campanha não encontrada. Use o id de desempenho_campanhas.',
+      ],
+      ambiguous
+        ? 'Proposta recusada: campanha ambígua'
+        : 'Proposta recusada: campanha não encontrada',
+    );
   }
   const probe = await changeCard(
     ctx.db,
@@ -841,6 +912,11 @@ export const AGENT_TOOL_DEFINITIONS: LlmToolDefinition[] = [
           type: 'string',
           description: 'id_na_plataforma, de desempenho_campanhas.',
         },
+        conta_id: {
+          type: 'string',
+          description:
+            'Opcional: o conta_id de desempenho_campanhas. Obrigatório quando o id existir em mais de uma conta.',
+        },
         dias: { type: 'integer', minimum: 1, maximum: 90 },
       },
       required: ['id_da_campanha'],
@@ -880,7 +956,7 @@ export const AGENT_TOOL_DEFINITIONS: LlmToolDefinition[] = [
   {
     name: 'propor_alteracao',
     description:
-      'Propõe pausar uma campanha, mudar a verba diária ou negativar um termo. Só mostra um cartão: a pessoa decide se cria o pedido. evidence traz os números que justificam (rótulo e valor), lidos nesta conversa.',
+      'Propõe pausar uma campanha, mudar a verba diária ou negativar um termo. Só mostra um cartão: a pessoa decide se cria o pedido. evidence traz os números que justificam (rótulo e valor), lidos nesta conversa. adAccountId é o conta_id de desempenho_campanhas da campanha citada; sem ele um id que exista em duas contas é recusado.',
     parameters: z.toJSONSchema(agentChangeProposalSchema, { io: 'input' }) as Record<
       string,
       unknown

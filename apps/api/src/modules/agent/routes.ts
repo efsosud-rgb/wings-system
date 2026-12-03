@@ -11,9 +11,7 @@ import { and, desc, eq, gte, sql } from 'drizzle-orm';
 import type { FastifyPluginAsync, FastifyRequest } from 'fastify';
 import { z } from 'zod';
 import {
-  adAccounts,
   adApprovalRequests,
-  adCampaigns,
   agentConversations,
   agentMessages,
   agentProposals,
@@ -26,6 +24,7 @@ import { MEDIA_AGENT } from '../media/agent.js';
 import { studioDepsOf } from '../media/studio.js';
 import { createOpenRouterLlm, type AgentLlm } from './llm.js';
 import { cardOf, conversationMessages, runAgentTurn, usageToday } from './service.js';
+import { lookupCampaign } from './tools.js';
 
 const idParam = z.object({ id: z.uuid() });
 const MESSAGES_PER_MINUTE = 12;
@@ -320,14 +319,15 @@ export const agentRoutes: FastifyPluginAsync = async (app) => {
         });
       }
 
-      const [campaign] = await db
-        .select({ id: adCampaigns.id, adAccountId: adCampaigns.adAccountId })
-        .from(adCampaigns)
-        .innerJoin(adAccounts, eq(adAccounts.id, adCampaigns.adAccountId))
-        .where(eq(adCampaigns.externalId, card.payload.campaignExternalId));
-      if (!campaign) {
+      const found = await lookupCampaign(
+        db,
+        card.payload.campaignExternalId,
+        card.payload.adAccountId,
+      );
+      if (!found.ok) {
         return reply.status(404).send({ error: 'not_found', message: 'Campanha não encontrada.' });
       }
+      const campaign = found.campaign;
 
       const reserved = await reserveChange(db, {
         adAccountId: campaign.adAccountId,

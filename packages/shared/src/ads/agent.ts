@@ -528,6 +528,12 @@ export const agentChangeProposalSchema = z
     kind: z.enum(AGENT_CHANGE_KINDS),
     /** The platform's own id of the campaign, as the read tools report it. */
     campaignExternalId: z.string().trim().min(1).max(64),
+    /**
+     * Which mirrored account the campaign belongs to (`conta_id` from the read
+     * tools). Platform ids repeat between accounts, so the id alone is never
+     * enough to pick one. Absent on proposals stored before this existed.
+     */
+    adAccountId: z.uuid().optional(),
     toDailyBudgetCents: z.number().int().min(MIN_DAILY_BUDGET_CENTS).optional(),
     term: z.string().trim().min(2).max(KEYWORD_MAX_LENGTH).optional(),
     justification: z.string().trim().min(10).max(600),

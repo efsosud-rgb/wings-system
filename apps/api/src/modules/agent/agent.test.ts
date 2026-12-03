@@ -1004,6 +1004,10 @@ describe('each campaign is judged by its own objective', () => {
       objetivo: 'OUTCOME_LEADS',
       julgar_por: 'cpl',
     });
+    // Every row says which account it came from, so a proposal can cite it.
+    expect(campanhas.find((item) => item.id_na_plataforma === '120000000000000002')).toMatchObject({
+      conta_id: metaAccountId,
+    });
   });
 
   it('is told so in its standing rules, along with how a proposal must be made', () => {
@@ -1103,6 +1107,57 @@ describe('proposing a change, and asking for it', () => {
       cookies: admin.cookies,
     });
     expect(other.statusCode).toBe(404);
+  });
+
+  it('picks the campaign by account, and refuses when the id alone is ambiguous', async () => {
+    // The same platform id in two accounts (Meta here, Google in the setup).
+    const [repeated] = await db
+      .insert(adCampaigns)
+      .values({
+        adAccountId: metaAccountId,
+        externalId: '21000000001',
+        name: 'Meta com id repetido',
+        status: 'ACTIVE',
+        dailyBudgetCents: 1_500,
+        budgetLevel: 'campaign',
+      })
+      .returning({ id: adCampaigns.id });
+    try {
+      const { cookies } = await sessionFor('marketing');
+      // With the account named, the proposal lands on that account's campaign.
+      script = [
+        use(
+          call('propor_alteracao', {
+            ...budgetChange,
+            campaignExternalId: '21000000001',
+            adAccountId: metaAccountId,
+          }),
+        ),
+        say('Propus a mudança na campanha certa.'),
+      ];
+      const { message } = await send(cookies, 'Sobe a verba dessa campanha.');
+      expect(message?.proposals[0]).toMatchObject({
+        kind: 'change',
+        campaignName: 'Meta com id repetido',
+        platform: 'meta',
+      });
+      const chosen = message?.proposals[0];
+      expect(chosen?.kind === 'change' && chosen.payload.adAccountId).toBe(metaAccountId);
+
+      // Without it, two matches are not guessed: the proposal is refused.
+      seen = [];
+      script = [
+        use(call('propor_alteracao', { ...budgetChange, campaignExternalId: '21000000001' })),
+        say('Preciso saber de qual conta é.'),
+      ];
+      const ambiguous = await send(cookies, 'E essa outra?');
+      expect(ambiguous.message?.proposals).toEqual([]);
+      const results = (seen[1]?.messages ?? []).filter((item) => item.role === 'tool');
+      expect(results[0]?.content).toContain('mais de uma conta');
+    } finally {
+      // No proposal was turned into a request: only the proposal rows reference it.
+      await db.delete(adCampaigns).where(eq(adCampaigns.id, repeated!.id));
+    }
   });
 
   it('is a recommendation with no button where the system has no such request', async () => {
