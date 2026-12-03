@@ -35,7 +35,6 @@ import {
   brandOfLink,
   enqueueResearch,
   ForeignLeadError,
-  NUMBER_IN_ATTENDANCE_REPLY,
   NumberInAttendanceError,
   funnelSummary,
   listLeads,
@@ -167,9 +166,9 @@ export const leadRoutes: FastifyPluginAsync = async (app) => {
           event: { kind: 'lead.created_manually', actorEmployeeId: actor },
         });
       } catch (error) {
-        if (error instanceof NumberInAttendanceError)
-          return reply.status(409).send(NUMBER_IN_ATTENDANCE_REPLY);
-        if (error instanceof ForeignLeadError)
+        // "Already on another owner's deal" and "someone is attending the number" answer the same
+        // thing: a different answer would tell the caller which people are in the base (060-A01).
+        if (error instanceof NumberInAttendanceError || error instanceof ForeignLeadError)
           return reply.status(409).send({
             error: 'duplicate',
             message: 'Já existe uma negociação com este telefone ou e-mail.',
