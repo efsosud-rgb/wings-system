@@ -39,7 +39,7 @@ function conversionsItem(
   account: Account,
   sources: ConversionSource[] | null,
   recent: { spendCents: number; conversions: number },
-): HealthItem {
+): Omit<HealthItem, 'adAccountId' | 'accountName'> {
   const platform = account.platform as AdPlatform;
   const action =
     platform === 'meta'
@@ -76,7 +76,10 @@ function conversionsItem(
  * The same four questions are asked per account, so the row names the account
  * it answers for: with two Meta accounts, two rows share key and platform.
  */
-function withAccount(account: Account, item: HealthItem): HealthItem {
+function withAccount(
+  account: Account,
+  item: Omit<HealthItem, 'adAccountId' | 'accountName'>,
+): HealthItem {
   return { ...item, adAccountId: account.id, accountName: account.name };
 }
 
