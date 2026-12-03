@@ -8,9 +8,11 @@ import { eq, sql } from 'drizzle-orm';
 import {
   adAccounts,
   adCampaigns,
+  adCreativeUploads,
   adSets,
   adVideoUploads,
   marketingAudienceProfiles,
+  tenants,
   WINGS_TENANT_ID,
 } from '../../db/schema/index.js';
 import { loadEnv } from '../../env.js';
@@ -85,10 +87,7 @@ async function freshCookies(role: 'admin_master' | 'marketing' | 'vendedor_expan
   return (await freshSession(role)).cookies;
 }
 
-/**
- * One person per role for the whole suite: the image uploader and the person
- * filing the request must be the same, since a creative is its uploader's.
- */
+/** One person per role for the whole suite, so the uploaded media is reused. */
 const sessions = new Map<string, Record<string, string>>();
 async function cookiesFor(role: 'admin_master' | 'marketing' | 'vendedor_expansao') {
   const existing = sessions.get(role);
@@ -551,37 +550,73 @@ describe('Google campaigns through the same request', () => {
 });
 
 describe('media ownership', () => {
-  it('refuses a campaign request whose image or video belongs to another person', async () => {
+  it('takes media uploaded by any colleague, and refuses one from another company', async () => {
     const mine = await cookiesFor('marketing');
-    const { cookies: theirs, employeeId: theirEmployeeId } = await freshSession('marketing');
+    const { cookies: theirs, employeeId: colleague } = await freshSession('marketing');
 
-    // Their image, then a request filed by someone else with its id.
+    // A colleague's upload: the builder's "Escolher do Drive" hands back the
+    // creative it made for that person, so the request must accept it.
     const theirImage = (await upload(theirs, pngOf(1080, 1080))).json<{
       creative: { id: string };
     }>().creative.id;
     const payload = await draft();
     const withTheirImage = {
       ...payload,
+      name: `${payload.name} da colega`,
       variations: [{ ...payload.variations[0], creativeId: theirImage }],
     };
-    const refusedImage = await app.inject({
+    const accepted = await app.inject({
       method: 'POST',
       url: '/ads/campaign-requests',
       cookies: mine,
       payload: withTheirImage,
     });
+    expect(accepted.statusCode).toBe(201);
+
+    // Another company's image and video are not ours, whoever uploaded them:
+    // the request answers "not found" (each with its own code), never the file.
+    const [otherTenant] = await db
+      .insert(tenants)
+      .values({
+        name: `Outra ${randomBytes(3).toString('hex')}`,
+        slug: `outra-${randomBytes(4).toString('hex')}`,
+      })
+      .returning({ id: tenants.id });
+    const [theirCreative] = await db
+      .insert(adCreativeUploads)
+      .values({
+        tenantId: otherTenant!.id,
+        mimeType: 'image/png',
+        width: 1080,
+        height: 1080,
+        byteSize: 64,
+        sha256: randomBytes(32).toString('hex'),
+        data: pngOf(1080, 1080),
+        uploadedBy: colleague,
+      })
+      .returning({ id: adCreativeUploads.id });
+    const refusedImage = await app.inject({
+      method: 'POST',
+      url: '/ads/campaign-requests',
+      cookies: mine,
+      payload: {
+        ...payload,
+        name: `${payload.name} alheia`,
+        variations: [{ ...payload.variations[0], creativeId: theirCreative!.id }],
+      },
+    });
     expect(refusedImage.statusCode).toBe(400);
     expect(refusedImage.json()).toMatchObject({ error: 'creative_not_found' });
 
-    // Their video: the same refusal, with its own code.
     const [theirVideo] = await db
       .insert(adVideoUploads)
       .values({
+        tenantId: otherTenant!.id,
         mimeType: 'video/mp4',
         byteSize: 1_000,
         sha256: randomBytes(32).toString('hex'),
         storageKey: `${randomBytes(6).toString('hex')}.mp4`,
-        uploadedBy: theirEmployeeId,
+        uploadedBy: colleague,
       })
       .returning({ id: adVideoUploads.id });
     const refusedVideo = await app.inject({
@@ -604,15 +639,6 @@ describe('media ownership', () => {
     });
     expect(refusedVideo.statusCode).toBe(400);
     expect(refusedVideo.json()).toMatchObject({ error: 'video_not_found' });
-
-    // The same request, with media the requester uploaded, goes through.
-    const owned = await app.inject({
-      method: 'POST',
-      url: '/ads/campaign-requests',
-      cookies: mine,
-      payload: { ...payload, name: `${payload.name} dono` },
-    });
-    expect(owned.statusCode).toBe(201);
   });
 });
 
@@ -875,14 +901,36 @@ describe('POST /ads/add-ads', () => {
       ).statusCode,
     ).toBe(400);
 
-    // A valid creative of someone else is not "ours" either.
+    // A valid creative from another company is not "ours" either.
+    const [elsewhere] = await db
+      .insert(tenants)
+      .values({
+        name: `Outra ${randomBytes(3).toString('hex')}`,
+        slug: `outra-${randomBytes(4).toString('hex')}`,
+      })
+      .returning({ id: tenants.id });
+    const [foreignCreative] = await db
+      .insert(adCreativeUploads)
+      .values({
+        tenantId: elsewhere!.id,
+        mimeType: 'image/png',
+        width: 1080,
+        height: 1080,
+        byteSize: 64,
+        sha256: randomBytes(32).toString('hex'),
+        data: pngOf(1080, 1080),
+      })
+      .returning({ id: adCreativeUploads.id });
     expect(
       (
         await app.inject({
           method: 'POST',
           url: '/ads/add-ads',
-          cookies: await freshCookies('marketing'),
-          payload: body,
+          cookies: marketing,
+          payload: {
+            ...body,
+            variations: [{ ...body.variations[0], creativeId: foreignCreative!.id }],
+          },
         })
       ).statusCode,
     ).toBe(400);
