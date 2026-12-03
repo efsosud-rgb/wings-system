@@ -115,8 +115,12 @@ export const leadRoutes: FastifyPluginAsync = async (app) => {
       const pipeline = body.data.pipeline || null;
       // The owner: the one named (leads.assign to name someone else), the caller, or the rotation.
       let ownerEmployeeId: string | null | undefined;
-      if (body.data.ownerEmployeeId === 'me') ownerEmployeeId = actor;
-      else if (body.data.ownerEmployeeId) {
+      if (body.data.ownerEmployeeId === 'me') {
+        // "Eu" is the same rule: only an active salesperson owns a deal, the caller included.
+        if (!(await assignableOwner(db, actor)))
+          return reply.status(400).send(invalid('Funcionário inexistente ou inativo.'));
+        ownerEmployeeId = actor;
+      } else if (body.data.ownerEmployeeId) {
         if (body.data.ownerEmployeeId !== actor && !canChangeLeadOwner(request.session.actor))
           return reply.status(403).send({
             error: 'forbidden',

@@ -537,6 +537,29 @@ describe('PATCH /leads/:id — stage, outcome and owner', () => {
     expect(accepted.statusCode).toBe(201);
     expect(accepted.json<LoadedLead>().lead.ownerEmployeeId).toBe(sellerB.employeeId);
   });
+
+  it('refuses "Eu" as owner when the caller is not a salesperson (056-A03)', async () => {
+    const admin = await sessionFor('admin_master');
+    const self = await app.inject({
+      method: 'POST',
+      url: '/leads',
+      cookies: admin.cookies,
+      payload: { name: 'Eu mesmo', phone: '11 98888-0024', ownerEmployeeId: 'me' },
+    });
+    expect(self.statusCode).toBe(400);
+    expect(
+      await db.query.leads.findFirst({ where: eq(leads.phone, '5511988880024') }),
+    ).toBeUndefined();
+    // A seller naming "Eu" still works: they are inside the funnel.
+    const sellerSelf = await app.inject({
+      method: 'POST',
+      url: '/leads',
+      cookies: sellerB.cookies,
+      payload: { name: 'Vendedora', phone: '11 98888-0025', ownerEmployeeId: 'me' },
+    });
+    expect(sellerSelf.statusCode).toBe(201);
+    expect(sellerSelf.json<LoadedLead>().lead.ownerEmployeeId).toBe(sellerB.employeeId);
+  });
 });
 
 describe('notes and tasks', () => {
