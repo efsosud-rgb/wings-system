@@ -228,7 +228,8 @@ describe("a number in attendance does not join a seller's deal as a contact (WA-
     // The same e-mail again, now with the number: it would fill the deal's empty phone.
     const again = await create({ email, phone });
     expect(again.statusCode).toBe(409);
-    expect(again.json<{ error: string }>().error).toBe('number_in_attendance');
+    // The generic answer of "somebody else has it": "in attendance" is not told apart (060-A01).
+    expect(again.json<{ error: string }>().error).toBe('duplicate');
     expect((await db.query.leads.findFirst({ where: eq(leads.id, leadId) }))?.phone).toBeNull();
     expect(await db.query.crmContacts.findFirst({ where: eq(crmContacts.phone, phone) })).toBe(
       undefined,

@@ -549,6 +549,11 @@ async function emailReplyPopupsOf(
         eq(crmNotifications.recipientEmployeeId, employeeId),
         eq(crmNotifications.kind, 'lead_email'),
         isNull(crmNotifications.readAt),
+        // The same three conditions as the new-lead pop-up: a reply only shows to the deal's owner, on an
+        // open deal still in the entry stage. A hand-over or a close takes the old owner's pop-up away.
+        eq(leads.ownerEmployeeId, employeeId),
+        isNull(leads.won),
+        inEntryStageSql(),
         gte(crmNotifications.createdAt, recentSince),
       ),
     )

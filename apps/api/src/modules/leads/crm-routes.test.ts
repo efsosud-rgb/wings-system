@@ -483,6 +483,83 @@ describe('PATCH /leads/:id — stage, outcome and owner', () => {
     });
     expect(seen.statusCode).toBe(200);
   });
+
+  it('refuses an owner outside the sales roles, and takes a sales one (056-A03)', async () => {
+    const outsider = await createEmployee(db, {
+      role: 'formatacao_ti',
+      sector: 'formatacao-ti',
+    });
+    const refused = await app.inject({
+      method: 'PATCH',
+      url: `/leads/${ownLead}`,
+      cookies: manager.cookies,
+      payload: { ownerEmployeeId: outsider.id },
+    });
+    expect(refused.statusCode).toBe(400);
+    expect(refused.json<{ message: string }>().message).toBe('Funcionário inexistente ou inativo.');
+    const untouched = await db.query.leads.findFirst({ where: eq(leads.id, ownLead) });
+    expect(untouched?.ownerEmployeeId).not.toBe(outsider.id);
+    // An active salesperson is accepted, as before.
+    const accepted = await app.inject({
+      method: 'PATCH',
+      url: `/leads/${ownLead}`,
+      cookies: manager.cookies,
+      payload: { ownerEmployeeId: sellerB.employeeId },
+    });
+    expect(accepted.statusCode).toBe(200);
+    expect(accepted.json<LoadedLead>().lead.ownerEmployeeId).toBe(sellerB.employeeId);
+  });
+
+  it('refuses a new deal owned by someone outside the sales roles (056-A03)', async () => {
+    const outsider = await createEmployee(db, { role: 'formatacao_ti', sector: 'formatacao-ti' });
+    const refused = await app.inject({
+      method: 'POST',
+      url: '/leads',
+      cookies: manager.cookies,
+      payload: { name: 'Para a TI', phone: '11 98888-0022', ownerEmployeeId: outsider.id },
+    });
+    expect(refused.statusCode).toBe(400);
+    expect(refused.json<{ message: string }>().message).toBe('Funcionário inexistente ou inativo.');
+    expect(
+      await db.query.leads.findFirst({ where: eq(leads.phone, '5511988880022') }),
+    ).toBeUndefined();
+    // An active salesperson is accepted, as before.
+    const accepted = await app.inject({
+      method: 'POST',
+      url: '/leads',
+      cookies: manager.cookies,
+      payload: {
+        name: 'Para o funil',
+        phone: '11 98888-0023',
+        ownerEmployeeId: sellerB.employeeId,
+      },
+    });
+    expect(accepted.statusCode).toBe(201);
+    expect(accepted.json<LoadedLead>().lead.ownerEmployeeId).toBe(sellerB.employeeId);
+  });
+
+  it('refuses "Eu" as owner when the caller is not a salesperson (056-A03)', async () => {
+    const admin = await sessionFor('admin_master');
+    const self = await app.inject({
+      method: 'POST',
+      url: '/leads',
+      cookies: admin.cookies,
+      payload: { name: 'Eu mesmo', phone: '11 98888-0024', ownerEmployeeId: 'me' },
+    });
+    expect(self.statusCode).toBe(400);
+    expect(
+      await db.query.leads.findFirst({ where: eq(leads.phone, '5511988880024') }),
+    ).toBeUndefined();
+    // A seller naming "Eu" still works: they are inside the funnel.
+    const sellerSelf = await app.inject({
+      method: 'POST',
+      url: '/leads',
+      cookies: sellerB.cookies,
+      payload: { name: 'Vendedora', phone: '11 98888-0025', ownerEmployeeId: 'me' },
+    });
+    expect(sellerSelf.statusCode).toBe(201);
+    expect(sellerSelf.json<LoadedLead>().lead.ownerEmployeeId).toBe(sellerB.employeeId);
+  });
 });
 
 describe('notes and tasks', () => {
@@ -584,5 +661,42 @@ describe('the kanban', () => {
       cookies: manager.cookies,
     });
     expect(lead.json<{ lead: Lead }>().lead.work.stage).toBe('Novo Contato');
+  });
+});
+
+describe('the CSV import owner (056-A02)', () => {
+  it('refuses an Admin importing to their own name, and keeps a seller’s own import on the seller', async () => {
+    const admin = await sessionFor('admin_master');
+    const imported = await app.inject({
+      method: 'POST',
+      url: '/leads/import',
+      cookies: admin.cookies,
+      payload: {
+        csv: 'Nome;Telefone\nDo Admin;21999990099',
+        mapping: { Nome: 'name', Telefone: 'phone' },
+        pipeline: 'expansao',
+        ownerEmployeeId: admin.employeeId,
+      },
+    });
+    expect(imported.statusCode).toBe(400);
+    expect(
+      await db.query.leads.findFirst({ where: eq(leads.phone, '5521999990099') }),
+    ).toBeUndefined();
+    // A seller's own import still lands on the seller.
+    const bySeller = await app.inject({
+      method: 'POST',
+      url: '/leads/import',
+      cookies: sellerB.cookies,
+      payload: {
+        csv: 'Nome;Telefone\nDa Vendedora;21999990098',
+        mapping: { Nome: 'name', Telefone: 'phone' },
+        pipeline: 'expansao',
+      },
+    });
+    expect(bySeller.statusCode).toBe(201);
+    expect(
+      (await db.query.leads.findFirst({ where: eq(leads.phone, '5521999990098') }))
+        ?.ownerEmployeeId,
+    ).toBe(sellerB.employeeId);
   });
 });
