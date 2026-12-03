@@ -13,7 +13,7 @@ import {
 } from '@wings/shared';
 import { and, eq, isNull, sql } from 'drizzle-orm';
 import type { Database } from '../../../db/client.js';
-import { employees, integrationConnections } from '../../../db/schema/index.js';
+import { employees, integrationConnections, WINGS_TENANT_ID } from '../../../db/schema/index.js';
 import { McpClient, McpError, type McpToolResult } from '../../../lib/mcp-client/index.js';
 import type { Env } from '../../../env.js';
 import { createSecretBox, type SecretBox } from '../../../lib/secret-box.js';
@@ -41,6 +41,8 @@ import {
  */
 
 export const PROVIDER = 'kairogen';
+/** The one company the system serves today; every connection row is read with it. */
+export const TENANT = WINGS_TENANT_ID;
 /** Refresh this long before the access token expires. */
 const REFRESH_MARGIN_MS = 60_000;
 
@@ -92,7 +94,10 @@ const nowOf = (deps: KairogenDeps) => deps.now?.() ?? new Date();
 
 async function row(db: Database): Promise<Row | null> {
   const found = await db.query.integrationConnections.findFirst({
-    where: eq(integrationConnections.provider, PROVIDER),
+    where: and(
+      eq(integrationConnections.tenantId, TENANT),
+      eq(integrationConnections.provider, PROVIDER),
+    ),
   });
   return found ?? null;
 }
@@ -102,7 +107,7 @@ type Tx = Parameters<Parameters<Database['transaction']>[0]>[0];
 async function upsert(db: Database | Tx, values: Partial<Row>, now: Date): Promise<void> {
   await db
     .insert(integrationConnections)
-    .values({ provider: PROVIDER, ...values, updatedAt: now })
+    .values({ tenantId: TENANT, provider: PROVIDER, ...values, updatedAt: now })
     .onConflictDoUpdate({
       target: [integrationConnections.tenantId, integrationConnections.provider],
       set: { ...values, updatedAt: now },
@@ -149,7 +154,7 @@ async function ensureClient(deps: KairogenDeps, stored: Row | null, now: Date) {
   // never sent with a client id the row no longer holds.
   await deps.db
     .insert(integrationConnections)
-    .values({ provider: PROVIDER, updatedAt: now })
+    .values({ tenantId: TENANT, provider: PROVIDER, updatedAt: now })
     .onConflictDoNothing({
       target: [integrationConnections.tenantId, integrationConnections.provider],
     });
@@ -159,7 +164,11 @@ async function ensureClient(deps: KairogenDeps, stored: Row | null, now: Date) {
     .update(integrationConnections)
     .set({ clientId: registered.clientId, clientSecretEnc: sealed, updatedAt: now })
     .where(
-      and(eq(integrationConnections.provider, PROVIDER), isNull(integrationConnections.clientId)),
+      and(
+        eq(integrationConnections.tenantId, TENANT),
+        eq(integrationConnections.provider, PROVIDER),
+        isNull(integrationConnections.clientId),
+      ),
     )
     .returning();
   if (claimed?.clientId) {
@@ -417,10 +426,13 @@ async function accessToken(deps: KairogenDeps, force = false): Promise<string> {
   const verdict = await deps.db.transaction(
     async (tx): Promise<{ token: string } | { failure: McpError }> => {
       await tx.execute(
-        sql`select id from integration_connections where provider = ${PROVIDER} for update`,
+        sql`select id from integration_connections where tenant_id = ${TENANT} and provider = ${PROVIDER} for update`,
       );
       const stored = await tx.query.integrationConnections.findFirst({
-        where: eq(integrationConnections.provider, PROVIDER),
+        where: and(
+          eq(integrationConnections.tenantId, TENANT),
+          eq(integrationConnections.provider, PROVIDER),
+        ),
       });
       if (!stored || stored.state !== 'connected' || !stored.accessTokenEnc) {
         return { failure: new McpError('unauthorized', 'O Kairogen não está conectado.') };
@@ -593,7 +605,12 @@ export async function getStatus(
     .select({ connection: integrationConnections, connectedByName: employees.fullName })
     .from(integrationConnections)
     .leftJoin(employees, eq(employees.id, integrationConnections.connectedBy))
-    .where(eq(integrationConnections.provider, PROVIDER));
+    .where(
+      and(
+        eq(integrationConnections.tenantId, TENANT),
+        eq(integrationConnections.provider, PROVIDER),
+      ),
+    );
   const connection = stored?.connection;
   const now = nowOf(deps);
 

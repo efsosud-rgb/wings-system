@@ -5,11 +5,12 @@ import type { FastifyInstance } from 'fastify';
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { buildApp } from '../../../app.js';
 import type { Database } from '../../../db/client.js';
-import { auditLog, integrationConnections } from '../../../db/schema/index.js';
+import { auditLog, integrationConnections, tenants } from '../../../db/schema/index.js';
 import { loadEnv } from '../../../env.js';
 import { createSecretBox } from '../../../lib/secret-box.js';
 import { createTestDatabase, type TestDatabase } from '../../../test/db.js';
 import { createEmployee, TEST_CPF_KEY, TEST_INDEX_KEY } from '../../../test/factories.js';
+import { planOf } from '../../media/providers/kairogen.js';
 import { fakeKairogen } from './fake-kairogen.js';
 import { callKairogen, creditsFrom, kairogenDepsOf, pollConnection } from './service.js';
 
@@ -216,6 +217,46 @@ describe('connecting by device flow', () => {
     const last = connected.at(-1);
     expect(last?.actorEmployeeId).toBe(starter.employeeId);
     expect(last?.metadata).toMatchObject({ flow: 'code', finishedBy: finisher.employeeId });
+  });
+
+  it('reads only the connection of its company, never the first row of the table', async () => {
+    const admin = await sessionFor('admin_master');
+    const other = await db
+      .insert(tenants)
+      .values({ name: 'Outra Empresa', slug: `outra-${randomBytes(4).toString('hex')}` })
+      .returning({ id: tenants.id });
+    // The only row in the table belongs to another company; a query by provider alone
+    // finds it and would answer for us. Remove the filter and this test fails.
+    await db.insert(integrationConnections).values({
+      tenantId: other[0]!.id,
+      provider: 'kairogen',
+      state: 'connected',
+      plan: 'pro',
+      accessTokenEnc: box.seal('other-company-token'),
+    });
+    const deps = kairogenDepsOf({
+      db,
+      env: env({ INTEGRATIONS_ENCRYPTION_KEY: KEY }),
+      kairogenFetch: transport,
+    });
+    if (!deps) throw new Error('expected deps');
+    await expect(callKairogen(deps, 'get_credits')).rejects.toMatchObject({
+      code: 'unauthorized',
+    });
+    const card = statusOf(
+      await app.inject({ url: '/integrations/kairogen', cookies: admin.cookies }),
+    );
+    expect(card.state).toBe('disconnected');
+    // Starting a flow writes our own row beside theirs, never over it.
+    await post('/integrations/kairogen/connect', admin.cookies);
+    const rows = await db
+      .select({ tenantId: integrationConnections.tenantId, state: integrationConnections.state })
+      .from(integrationConnections)
+      .where(eq(integrationConnections.provider, 'kairogen'));
+    expect(rows.find((row) => row.tenantId === other[0]!.id)?.state).toBe('connected');
+    expect(rows.find((row) => row.tenantId !== other[0]!.id)?.state).toBe('pending');
+    // The plan the media selector reads is ours too, never theirs.
+    expect(await planOf(db)).toBe('free');
   });
 
   it('forgets tokens left by an abandoned flow before starting a new one', async () => {
