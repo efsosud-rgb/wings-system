@@ -220,9 +220,7 @@ describe('the e-mail reply pop-up', () => {
     for (const born of [given, lost, moved, kept]) await answerOf(born.lead.id, owner.id);
     // A reply notice about someone else's deal raises nothing for the caller.
     await answerOf(kept.lead.id, heir.id);
-    expect((await newLeadPopupsOf(db, owner.id)).emailReplies.map((p) => p.leadId)).toHaveLength(
-      4,
-    );
+    expect((await newLeadPopupsOf(db, owner.id)).emailReplies.map((p) => p.leadId)).toHaveLength(4);
 
     await db.update(leads).set({ ownerEmployeeId: heir.id }).where(eq(leads.id, given.lead.id));
     await db.update(leads).set({ won: false }).where(eq(leads.id, lost.lead.id));

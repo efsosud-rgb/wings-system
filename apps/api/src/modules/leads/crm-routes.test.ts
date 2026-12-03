@@ -496,9 +496,7 @@ describe('PATCH /leads/:id — stage, outcome and owner', () => {
       payload: { ownerEmployeeId: outsider.id },
     });
     expect(refused.statusCode).toBe(400);
-    expect(refused.json<{ message: string }>().message).toBe(
-      'Funcionário inexistente ou inativo.',
-    );
+    expect(refused.json<{ message: string }>().message).toBe('Funcionário inexistente ou inativo.');
     const untouched = await db.query.leads.findFirst({ where: eq(leads.id, ownLead) });
     expect(untouched?.ownerEmployeeId).not.toBe(outsider.id);
     // An active salesperson is accepted, as before.
@@ -521,9 +519,7 @@ describe('PATCH /leads/:id — stage, outcome and owner', () => {
       payload: { name: 'Para a TI', phone: '11 98888-0022', ownerEmployeeId: outsider.id },
     });
     expect(refused.statusCode).toBe(400);
-    expect(refused.json<{ message: string }>().message).toBe(
-      'Funcionário inexistente ou inativo.',
-    );
+    expect(refused.json<{ message: string }>().message).toBe('Funcionário inexistente ou inativo.');
     expect(
       await db.query.leads.findFirst({ where: eq(leads.phone, '5511988880022') }),
     ).toBeUndefined();
@@ -532,7 +528,11 @@ describe('PATCH /leads/:id — stage, outcome and owner', () => {
       method: 'POST',
       url: '/leads',
       cookies: manager.cookies,
-      payload: { name: 'Para o funil', phone: '11 98888-0023', ownerEmployeeId: sellerB.employeeId },
+      payload: {
+        name: 'Para o funil',
+        phone: '11 98888-0023',
+        ownerEmployeeId: sellerB.employeeId,
+      },
     });
     expect(accepted.statusCode).toBe(201);
     expect(accepted.json<LoadedLead>().lead.ownerEmployeeId).toBe(sellerB.employeeId);

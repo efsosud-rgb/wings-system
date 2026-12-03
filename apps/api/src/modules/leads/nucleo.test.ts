@@ -620,7 +620,10 @@ describe('CSV import and export', () => {
   });
 
   it('the "Dono" column takes only an active salesperson, never someone from another area (056-A02)', async () => {
-    const finance = await createEmployee(db, { role: 'formatacao_financeiro', sector: 'formatacao-financeiro' });
+    const finance = await createEmployee(db, {
+      role: 'formatacao_financeiro',
+      sector: 'formatacao-financeiro',
+    });
     const phone = '21999990077';
     const run = await app.inject({
       method: 'POST',
@@ -636,7 +639,9 @@ describe('CSV import and export', () => {
     const report = run.json<CsvImportReport>();
     expect(report.created).toBe(0);
     expect(report.errors[0]?.message).toBe('Dono não é vendedor ativo.');
-    expect(await db.query.leads.findFirst({ where: eq(leads.phone, `55${phone}`) })).toBeUndefined();
+    expect(
+      await db.query.leads.findFirst({ where: eq(leads.phone, `55${phone}`) }),
+    ).toBeUndefined();
 
     // An active salesperson named in the column is accepted.
     const ok = await app.inject({
