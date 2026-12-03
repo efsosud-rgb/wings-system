@@ -410,9 +410,9 @@ export class RichCaptionPlayer extends Player {
 
 		const registrationPromise = (async (): Promise<boolean> => {
 			try {
-				const response = await fetch(url);
-				if (!response.ok) return false;
-				const bytes = await response.arrayBuffer();
+				// The font address comes from the project: same rule, deadline, size cap
+				// and signature check as the rich-text player (131-A03).
+				const bytes = await fetchFontBytes(url);
 				await this.fontRegistry!.registerFromBytes(bytes, { family, weight: weight.toString() });
 
 				try {
