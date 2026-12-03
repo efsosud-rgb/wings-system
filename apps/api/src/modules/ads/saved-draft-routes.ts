@@ -25,13 +25,14 @@ export const savedDraftRoutes: FastifyPluginAsync = async (app) => {
   app.get(
     '/ads/saved-drafts',
     { preHandler: app.requirePermission('ads.request') },
-    async (_request, reply) => {
+    async (request, reply) => {
       const rows = await db
         .select({
           id: adCampaignSavedDrafts.id,
           name: adCampaignSavedDrafts.name,
           platform: adCampaignSavedDrafts.platform,
           updatedAt: adCampaignSavedDrafts.updatedAt,
+          createdBy: adCampaignSavedDrafts.createdBy,
           createdByName: employees.fullName,
         })
         .from(adCampaignSavedDrafts)
@@ -44,6 +45,9 @@ export const savedDraftRoutes: FastifyPluginAsync = async (app) => {
         platform: row.platform as SavedCampaignDraft['platform'],
         updatedAt: row.updatedAt.toISOString(),
         createdByName: row.createdByName,
+        // The list is shared; the delete is the author's. The screen hides
+        // "Excluir" for anyone else instead of offering a button that 404s.
+        mine: row.createdBy === request.session.actor.employeeId,
       }));
       return reply.send({ drafts });
     },

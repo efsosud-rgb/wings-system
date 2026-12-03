@@ -99,6 +99,7 @@ const savedDrafts: {
     platform: string;
     updatedAt: string;
     createdByName: string | null;
+    mine: boolean;
   }[];
 } = { current: [] };
 const savedDraftPayload: { current: Record<string, unknown> | null } = { current: null };
@@ -1295,6 +1296,7 @@ describe('the builder on Google', () => {
         platform: 'google_search',
         updatedAt: '2026-09-25T15:00:00Z',
         createdByName: null,
+        mine: true,
       },
     ];
     savedDraftPayload.current = {
@@ -1360,6 +1362,36 @@ describe('the builder on Google', () => {
     } finally {
       savedDrafts.current = [];
       savedDraftPayload.current = null;
+    }
+  });
+
+  it('offers "Excluir" only on a draft of the person reading the list', async () => {
+    savedDrafts.current = [
+      {
+        id: 'mine-id',
+        name: 'Meu rascunho',
+        platform: 'google_search',
+        updatedAt: '2026-09-25T15:00:00Z',
+        createdByName: 'Eu',
+        mine: true,
+      },
+      {
+        id: 'theirs-id',
+        name: 'Rascunho da colega',
+        platform: 'google_search',
+        updatedAt: '2026-09-25T14:00:00Z',
+        createdByName: 'Colega',
+        mine: false,
+      },
+    ];
+    try {
+      render(<PaidMediaBuilder canRequest />);
+      const list = await screen.findByLabelText('Rascunhos salvos');
+      const rows = within(list).getAllByRole('listitem');
+      expect(within(rows[0]!).getByRole('button', { name: 'Excluir' })).toBeTruthy();
+      expect(within(rows[1]!).queryByRole('button', { name: 'Excluir' })).toBeNull();
+    } finally {
+      savedDrafts.current = [];
     }
   });
 

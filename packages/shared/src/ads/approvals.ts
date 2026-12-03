@@ -201,4 +201,6 @@ export interface SavedCampaignDraft {
   platform: 'meta' | 'google_search' | 'youtube';
   updatedAt: string;
   createdByName: string | null;
+  /** Whether the person reading saved it: only the author may delete it. */
+  mine: boolean;
 }
