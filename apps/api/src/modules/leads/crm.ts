@@ -1051,6 +1051,39 @@ export async function listSellers(db: Executor): Promise<Seller[]> {
   }));
 }
 
+/** The active employees with a sales role: the only ones who may own a deal. */
+const sellerRows = (db: Executor, only?: string) =>
+  db
+    .select({ id: employees.id, email: employees.email })
+    .from(employees)
+    .innerJoin(roles, eq(roles.id, employees.roleId))
+    .where(
+      and(
+        eq(employees.status, 'active'),
+        inArray(roles.key, [...CRM_SELLER_ROLES]),
+        only ? eq(employees.id, only) : undefined,
+      ),
+    );
+
+/**
+ * The owner a person may name for a lead: an active employee with a sales role (`CRM_SELLER_ROLES`).
+ * The one rule behind every route that takes an owner by hand — a new deal, the Funil and the CSV's
+ * "Dono" column — so a deal never goes to someone outside the funnel (erp, R&D, RH...).
+ */
+export async function assignableOwner(
+  db: Executor,
+  employeeId: string,
+): Promise<{ id: string } | null> {
+  const [row] = await sellerRows(db, employeeId).limit(1);
+  return row ? { id: row.id } : null;
+}
+
+/** The sales-role employees, by lower-cased login e-mail: the CSV's "Dono" column looks owners up here. */
+export async function sellersByEmail(db: Executor): Promise<Map<string, string>> {
+  const rows = await sellerRows(db);
+  return new Map(rows.map((row) => [row.email.toLowerCase(), row.id]));
+}
+
 // --- kanban ---------------------------------------------------------------------------
 
 export interface BoardFilter extends LeadListFilter {

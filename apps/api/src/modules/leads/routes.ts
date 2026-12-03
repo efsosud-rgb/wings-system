@@ -20,7 +20,6 @@ import { z } from 'zod';
 import {
   clients,
   crmStages,
-  employees,
   leadSourceRules,
   leadTrackingLinks,
   leads,
@@ -30,7 +29,7 @@ import { setInstagramManual } from './instagram-check.js';
 import { writeAudit } from '../../lib/audit.js';
 import { canChangeLeadOwner, leadInScope, leadOwnerFilter } from './access.js';
 import { activeClient, toClient } from '../clients/routes.js';
-import { changeLead } from './crm.js';
+import { assignableOwner, changeLead } from './crm.js';
 import {
   brandOfLink,
   enqueueResearch,
@@ -122,12 +121,9 @@ export const leadRoutes: FastifyPluginAsync = async (app) => {
             error: 'forbidden',
             message: 'Só quem pode atribuir negociações escolhe outro dono.',
           });
-        const owner = await db.query.employees.findFirst({
-          where: eq(employees.id, body.data.ownerEmployeeId),
-          columns: { id: true, status: true },
-        });
-        if (!owner || owner.status !== 'active')
-          return reply.status(400).send(invalid('Funcionário inexistente ou inativo.'));
+        // Only someone with a sales role owns a deal: the same rule the Funil and the CSV follow.
+        const owner = await assignableOwner(db, body.data.ownerEmployeeId);
+        if (!owner) return reply.status(400).send(invalid('Funcionário inexistente ou inativo.'));
         ownerEmployeeId = owner.id;
       } else
         ownerEmployeeId =

@@ -483,6 +483,60 @@ describe('PATCH /leads/:id — stage, outcome and owner', () => {
     });
     expect(seen.statusCode).toBe(200);
   });
+
+  it('refuses an owner outside the sales roles, and takes a sales one (056-A03)', async () => {
+    const outsider = await createEmployee(db, {
+      role: 'formatacao_ti',
+      sector: 'formatacao-ti',
+    });
+    const refused = await app.inject({
+      method: 'PATCH',
+      url: `/leads/${ownLead}`,
+      cookies: manager.cookies,
+      payload: { ownerEmployeeId: outsider.id },
+    });
+    expect(refused.statusCode).toBe(400);
+    expect(refused.json<{ message: string }>().message).toBe(
+      'Funcionário inexistente ou inativo.',
+    );
+    const untouched = await db.query.leads.findFirst({ where: eq(leads.id, ownLead) });
+    expect(untouched?.ownerEmployeeId).not.toBe(outsider.id);
+    // An active salesperson is accepted, as before.
+    const accepted = await app.inject({
+      method: 'PATCH',
+      url: `/leads/${ownLead}`,
+      cookies: manager.cookies,
+      payload: { ownerEmployeeId: sellerB.employeeId },
+    });
+    expect(accepted.statusCode).toBe(200);
+    expect(accepted.json<LoadedLead>().lead.ownerEmployeeId).toBe(sellerB.employeeId);
+  });
+
+  it('refuses a new deal owned by someone outside the sales roles (056-A03)', async () => {
+    const outsider = await createEmployee(db, { role: 'formatacao_ti', sector: 'formatacao-ti' });
+    const refused = await app.inject({
+      method: 'POST',
+      url: '/leads',
+      cookies: manager.cookies,
+      payload: { name: 'Para a TI', phone: '11 98888-0022', ownerEmployeeId: outsider.id },
+    });
+    expect(refused.statusCode).toBe(400);
+    expect(refused.json<{ message: string }>().message).toBe(
+      'Funcionário inexistente ou inativo.',
+    );
+    expect(
+      await db.query.leads.findFirst({ where: eq(leads.phone, '5511988880022') }),
+    ).toBeUndefined();
+    // An active salesperson is accepted, as before.
+    const accepted = await app.inject({
+      method: 'POST',
+      url: '/leads',
+      cookies: manager.cookies,
+      payload: { name: 'Para o funil', phone: '11 98888-0023', ownerEmployeeId: sellerB.employeeId },
+    });
+    expect(accepted.statusCode).toBe(201);
+    expect(accepted.json<LoadedLead>().lead.ownerEmployeeId).toBe(sellerB.employeeId);
+  });
 });
 
 describe('notes and tasks', () => {
