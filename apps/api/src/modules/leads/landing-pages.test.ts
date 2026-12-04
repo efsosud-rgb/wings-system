@@ -79,6 +79,8 @@ describe('CRM Vendas → Landing pages', () => {
       clientName: 'Cenoritas',
       pipeline: 'expansao',
       active: true,
+      // Every path that creates a rule starts it without an RD deal (Eric, 01/10).
+      rdDealIntake: false,
     });
     const second = await app.inject({
       method: 'POST',

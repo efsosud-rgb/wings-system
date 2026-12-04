@@ -37,15 +37,24 @@ import {
  * work schedule. Idempotent — safe to re-run after every deploy.
  */
 /** Landing pages of client brands known on 2026-09-28 (the last six confirmed by Eric the same day); more are added in Integrações. */
-const EXPANSION_LANDING_PAGES = [
-  { identifier: 'lp-calcadao-do-frango', brand: 'Calçadão do Frango' },
-  { identifier: 'casal-do-churros', brand: 'Casal dos Churros' },
-  { identifier: 'lp-mister-russo', brand: 'Mister Russo' },
-  { identifier: 'calcadao-do-frango', brand: 'Calçadão do Frango' },
-  { identifier: 'acai-da-fila', brand: 'Açaí da Fila' },
-  { identifier: 'grupo-forte-fenix', brand: 'Grupo Forte Fênix' },
-  { identifier: 'rio-acai-gourmet', brand: 'Rio Açaí Gourmet' },
-  { identifier: 'ginteco', brand: 'Ginteco' },
+export const EXPANSION_LANDING_PAGES: {
+  identifier: string;
+  brand: string;
+  /**
+   * Makes an RD CRM deal from this page's conversions. A page without it makes
+   * none: RD's own automation may already make the deal (Eric, 01/10), and a
+   * duplicate costs a lead, an owner and a sale. A page turns it on on purpose.
+   */
+  rdDealIntake?: boolean;
+}[] = [
+  { identifier: 'lp-calcadao-do-frango', brand: 'Calçadão do Frango', rdDealIntake: true },
+  { identifier: 'casal-do-churros', brand: 'Casal dos Churros', rdDealIntake: true },
+  { identifier: 'lp-mister-russo', brand: 'Mister Russo', rdDealIntake: true },
+  { identifier: 'calcadao-do-frango', brand: 'Calçadão do Frango', rdDealIntake: true },
+  { identifier: 'acai-da-fila', brand: 'Açaí da Fila', rdDealIntake: true },
+  { identifier: 'grupo-forte-fenix', brand: 'Grupo Forte Fênix', rdDealIntake: true },
+  { identifier: 'rio-acai-gourmet', brand: 'Rio Açaí Gourmet', rdDealIntake: true },
+  { identifier: 'ginteco', brand: 'Ginteco', rdDealIntake: true },
   // RD pages without a rule, found by the landing-page audit of 2026-10-01
   // (docs/analise/landing-pages-auditoria-2026-10-01.md): Mister Russo's form
   // uses the slug, while `lp-mister-russo` is only its WhatsApp balloon. They
@@ -303,39 +312,84 @@ export async function seed(db: Database, options: SeedOptions = {}): Promise<voi
   }
 
   // The matrix in @wings/shared is the source of truth; the table mirrors it
-  // so that reports and the audit trail can join on permissions.
-  for (const [roleKey, grants] of Object.entries(ROLE_PERMISSIONS) as [
-    RoleKey,
-    (typeof ROLE_PERMISSIONS)[RoleKey],
-  ][]) {
-    const role = await db.query.roles.findFirst({ where: eq(roles.key, roleKey) });
-    if (!role) throw new Error(`role ${roleKey} missing after seeding`);
-
-    for (const [permissionKey, scope] of Object.entries(grants) as [
-      PermissionKey,
-      'own' | 'sector' | 'all',
+  // so that reports and the audit trail can join on permissions. A change
+  // made against what the table already held (first run, or a grant edited by
+  // hand in the database) is audited before it is applied: the next deploy
+  // undoes it, and this is the record of who held what until then. A run with
+  // nothing to change records nothing, so the audit does not grow per deploy.
+  // The roles were just written above; read them before the transaction opens.
+  const roleRows = await db.select({ id: roles.id, key: roles.key }).from(roles);
+  const roleIdByKey = new Map(roleRows.map((row) => [row.key, row.id]));
+  await db.transaction(async (tx) => {
+    for (const [roleKey, grants] of Object.entries(ROLE_PERMISSIONS) as [
+      RoleKey,
+      (typeof ROLE_PERMISSIONS)[RoleKey],
     ][]) {
-      await db
-        .insert(rolePermissions)
-        .values({ roleId: role.id, permissionKey, scope })
-        .onConflictDoUpdate({
-          target: [rolePermissions.roleId, rolePermissions.permissionKey],
-          set: { scope },
+      const roleId = roleIdByKey.get(roleKey);
+      if (!roleId) throw new Error(`role ${roleKey} missing after seeding`);
+
+      const before = await tx
+        .select({ permissionKey: rolePermissions.permissionKey, scope: rolePermissions.scope })
+        .from(rolePermissions)
+        .where(eq(rolePermissions.roleId, roleId));
+      const current = new Map(before.map((row) => [row.permissionKey, row.scope]));
+
+      const grantedNow = Object.entries(grants) as [PermissionKey, 'own' | 'sector' | 'all'][];
+      for (const [permissionKey, scope] of grantedNow) {
+        const previous = current.get(permissionKey);
+        if (previous === scope) continue;
+        const entry = {
+          action:
+            previous === undefined ? 'role_permission.granted' : 'role_permission.scope_changed',
+          entity: 'role',
+          entityId: roleId,
+          metadata: {
+            role: roleKey,
+            permission: permissionKey,
+            ...(previous === undefined ? { scope } : { previousScope: previous, scope }),
+            via: 'seed',
+          },
+        } as const;
+        await writeAudit(tx, entry);
+        await tx
+          .insert(rolePermissions)
+          .values({ roleId, permissionKey, scope })
+          .onConflictDoUpdate({
+            target: [rolePermissions.roleId, rolePermissions.permissionKey],
+            set: { scope },
+          });
+      }
+
+      // A grant taken out of the matrix leaves the mirror too.
+      const granted = new Set<string>(grantedNow.map(([permissionKey]) => permissionKey));
+      const removed = before.filter((row) => !granted.has(row.permissionKey));
+      for (const row of removed) {
+        await writeAudit(tx, {
+          action: 'role_permission.removed',
+          entity: 'role',
+          entityId: roleId,
+          metadata: {
+            role: roleKey,
+            permission: row.permissionKey,
+            previousScope: row.scope,
+            via: 'seed',
+          },
         });
+      }
+      if (removed.length > 0) {
+        await tx
+          .delete(rolePermissions)
+          .where(
+            granted.size > 0
+              ? and(
+                  eq(rolePermissions.roleId, roleId),
+                  notInArray(rolePermissions.permissionKey, [...granted]),
+                )
+              : eq(rolePermissions.roleId, roleId),
+          );
+      }
     }
-    // A grant taken out of the matrix leaves the mirror too.
-    const granted = Object.keys(grants);
-    await db
-      .delete(rolePermissions)
-      .where(
-        granted.length > 0
-          ? and(
-              eq(rolePermissions.roleId, role.id),
-              notInArray(rolePermissions.permissionKey, granted),
-            )
-          : eq(rolePermissions.roleId, role.id),
-      );
-  }
+  });
 
   // Standard company schedule: 09:00–18:00, Monday–Friday, 30 minutes tolerance.
   const existingDefault = await db.query.workSchedules.findFirst({
@@ -365,12 +419,23 @@ export async function seed(db: Database, options: SeedOptions = {}): Promise<voi
   // client, the brand and the funnel). Insert-only: a person may deactivate,
   // re-point or rename one later and the next deploy must not undo it. A new
   // rule is tied to its brand's client when the register already has one.
-  const clientByBrand = new Map(
-    (await db.select({ id: clients.id, name: clients.name }).from(clients)).map((client) => [
-      brandKey(client.name),
-      client.id,
-    ]),
-  );
+  // Two clients may collapse to one brand key ("Casa da Dona" and "Casa Dona").
+  // Picking one of them would tie the page's rule to the wrong client in
+  // silence, so a key the pages need with more than one client stops the load.
+  // Ids only: a client's name does not go into an error that lands in a log.
+  const neededBrands = new Set(EXPANSION_LANDING_PAGES.map((page) => brandKey(page.brand)));
+  const clientByBrand = new Map<string, string>();
+  for (const client of await db.select({ id: clients.id, name: clients.name }).from(clients)) {
+    const key = brandKey(client.name);
+    if (!neededBrands.has(key)) continue;
+    const known = clientByBrand.get(key);
+    if (known && known !== client.id) {
+      throw new Error(
+        `two clients share one brand key (${known}, ${client.id}); a landing page cannot pick one — fix the register before seeding`,
+      );
+    }
+    clientByBrand.set(key, client.id);
+  }
   for (const page of EXPANSION_LANDING_PAGES) {
     await db
       .insert(leadSourceRules)
@@ -380,7 +445,7 @@ export async function seed(db: Database, options: SeedOptions = {}): Promise<voi
         pipeline: 'expansao',
         brand: page.brand,
         clientId: clientByBrand.get(brandKey(page.brand)) ?? null,
-        rdDealIntake: 'rdDealIntake' in page ? page.rdDealIntake : true,
+        rdDealIntake: page.rdDealIntake ?? false,
       })
       .onConflictDoNothing();
   }

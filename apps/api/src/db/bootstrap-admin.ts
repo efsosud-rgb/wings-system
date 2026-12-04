@@ -14,8 +14,17 @@ import { employeeCredentials, employees, roles, sectors } from './schema/index.j
  *   node dist/db/bootstrap-admin.js --email a@b.com --name "Nome" \
  *     --cpf 000.000.000-00 --phone 11999999999 --birth-date 1980-05-20 --invite
  *
- * Or with a password chosen up front:
- *   ... --password 'senha-bem-longa'
+ * Birth date and phone are required: the columns are NOT NULL and an invented
+ * value would sit in the record looking like a real one, so they are not
+ * defaulted to a placeholder.
+ *
+ * The invite link is printed only when asked for with `--print-link`, and that
+ * way is for a terminal the operator controls: a container's output is kept in
+ * its log, and the link is the credential that sets the password.
+ *
+ * A password chosen up front comes from `WINGS_BOOTSTRAP_PASSWORD` (never from
+ * an argument: arguments show up in `ps`, the shell history and job logs):
+ *   WINGS_BOOTSTRAP_PASSWORD='senha-bem-longa' node dist/db/bootstrap-admin.js ...
  *
  * Refuses to touch an existing employee, so re-running is safe.
  */
@@ -33,22 +42,36 @@ async function main() {
   const email = arg('email');
   const fullName = arg('name');
   const cpf = arg('cpf');
-  const password = arg('password');
+  const password = process.env.WINGS_BOOTSTRAP_PASSWORD || undefined;
   const useInvite = flag('invite');
   const phone = (arg('phone') ?? '').replace(/\D/g, '');
   const birthDate = arg('birth-date');
   const cargo = arg('cargo') ?? 'Administrador do Sistema';
 
-  if (!email || !fullName || !cpf) {
+  if (arg('password') !== undefined) {
     throw new Error(
-      'usage: --email <e> --name <n> --cpf <c> [--phone <p>] [--birth-date YYYY-MM-DD] [--cargo <c>] (--invite | --password <p>)',
+      '--password was removed: a password in an argument is visible to `ps`, the shell history and job logs. Use --invite, or set WINGS_BOOTSTRAP_PASSWORD.',
     );
   }
-  if (!useInvite && !password) throw new Error('pass either --invite or --password');
-  if (password && password.length < 12) throw new Error('password must be at least 12 characters');
+  if (!email || !fullName || !cpf) {
+    throw new Error(
+      'usage: --email <e> --name <n> --cpf <c> --phone <p> --birth-date YYYY-MM-DD [--cargo <c>] (--invite | WINGS_BOOTSTRAP_PASSWORD=<p>)',
+    );
+  }
+  if (!phone) throw new Error('--phone is required');
+  if (!birthDate) throw new Error('--birth-date is required');
+  if (!useInvite && !password) {
+    throw new Error('pass either --invite or WINGS_BOOTSTRAP_PASSWORD');
+  }
+  if (flag('print-link') && !useInvite) {
+    throw new Error('--print-link only goes with --invite');
+  }
+  if (password && password.length < 12) {
+    throw new Error('WINGS_BOOTSTRAP_PASSWORD must be at least 12 characters');
+  }
   if (!isValidCpf(cpf)) throw new Error('CPF inválido');
-  if (phone && phone.length !== 10 && phone.length !== 11) throw new Error('telefone inválido');
-  if (birthDate && !/^\d{4}-\d{2}-\d{2}$/.test(birthDate)) {
+  if (phone.length !== 10 && phone.length !== 11) throw new Error('telefone inválido');
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(birthDate)) {
     throw new Error('birth date must be YYYY-MM-DD');
   }
 
@@ -68,7 +91,9 @@ async function main() {
   );
   if (existing.rows[0]) {
     await pool.end();
-    throw new Error(`employee already exists for ${email}`);
+    // The address is personal data and this message lands in a container log:
+    // the id identifies the record without carrying it.
+    throw new Error(`employee already exists: ${existing.rows[0].id}`);
   }
 
   const role = await db.query.roles.findFirst({ where: eq(roles.key, 'admin_master') });
@@ -78,46 +103,76 @@ async function main() {
     throw new Error('reference data missing — run db:seed first');
   }
 
-  const [created] = await db
-    .insert(employees)
-    .values({
-      fullName,
-      cpfEncrypted: cpfCrypto.encrypt(cpf),
-      cpfIndex: cpfCrypto.index(cpf),
-      birthDate: birthDate ?? '1970-01-01',
-      phone: phone || '00000000000',
-      email: email.toLowerCase(),
-      cargo,
-      sectorId: sector.id,
-      roleId: role.id,
-      admissionDate: new Date().toISOString().slice(0, 10),
-      status: 'active',
-      isSectorManager: false,
-    })
-    .returning({ id: employees.id });
+  // The hash is made before the transaction, so the connection is not held for
+  // as long as Argon2 takes.
+  const passwordHash = password ? await hashPassword(password) : null;
 
-  if (!created) throw new Error('failed to create employee');
+  // The employee row and what lets them log in land together. Failing in
+  // between would leave an active employee with no credential, and the next
+  // run refuses that address, so the administrator would have to clean it by
+  // hand in the database.
+  const created = await db.transaction(async (tx) => {
+    const [employee] = await tx
+      .insert(employees)
+      .values({
+        fullName,
+        cpfEncrypted: cpfCrypto.encrypt(cpf),
+        cpfIndex: cpfCrypto.index(cpf),
+        birthDate,
+        phone,
+        email: email.toLowerCase(),
+        cargo,
+        sectorId: sector.id,
+        roleId: role.id,
+        admissionDate: new Date().toISOString().slice(0, 10),
+        status: 'active',
+        isSectorManager: false,
+      })
+      .returning({ id: employees.id });
+    if (!employee) throw new Error('failed to create employee');
 
-  if (password) {
-    await db.insert(employeeCredentials).values({
-      employeeId: created.id,
-      passwordHash: await hashPassword(password),
-      passwordSetAt: new Date(),
-    });
+    if (passwordHash) {
+      await tx.insert(employeeCredentials).values({
+        employeeId: employee.id,
+        passwordHash,
+        passwordSetAt: new Date(),
+      });
+    }
+    return employee;
+  });
+
+  if (passwordHash) {
     await pool.end();
     console.warn(`admin master created: ${created.id}`);
     return;
   }
 
-  // Invite mode: no password is stored; the person sets their own.
+  // Invite mode: no password is stored; the person sets their own. The link is
+  // made after the row is committed: it is a credential with its own expiry,
+  // and can be made again later.
   const invite = await createInviteLink(db, { employeeId: created.id, baseUrl: baseUrl as string });
   await pool.end();
   console.warn(`admin master created: ${created.id}`);
+  if (!invite) {
+    console.warn('the invite could not be made; run node dist/db/invite-link.js --email <e>.');
+    process.exitCode = 1;
+    return;
+  }
+
+  // The link is a credential: a container's output lands in its log, so it is
+  // printed only when the operator asks for it on a terminal they control.
+  // Not printed, it is made again later by db/invite-link.ts.
+  if (!flag('print-link')) {
+    console.warn(
+      'invite created; nothing printed. Send it with node dist/db/invite-link.js --email <e> --send, or run that with --print-link in a terminal you control.',
+    );
+    return;
+  }
   console.warn('');
   console.warn(
-    `Link de definição de senha (uso único, expira ${invite?.expiresAt.toISOString()}):`,
+    'Link de definição de senha (uso único). É uma credencial: não deixe esta saída em log de container.',
   );
-  console.warn(invite?.link ?? '(falha ao gerar o link)');
+  console.warn(invite.link);
 }
 
 main().catch((error: unknown) => {

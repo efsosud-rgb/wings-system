@@ -369,9 +369,10 @@ export const leadSourceRules = pgTable(
     /**
      * The Expansão intake makes RD CRM deals from this page's conversions. Off
      * for a page whose deals RD's own automation may already make (a duplicate
-     * risk), until a person decides (Eric, 01/10).
+     * risk), until a person decides (Eric, 01/10): a rule created anywhere is
+     * born off, and the screen turns it on.
      */
-    rdDealIntake: boolean('rd_deal_intake').notNull().default(true),
+    rdDealIntake: boolean('rd_deal_intake').notNull().default(false),
     /**
      * The day the page was switched off in RD Station. Unlike archiving, the
      * rule stays active, so late conversions and old leads of the page still

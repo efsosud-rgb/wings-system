@@ -63,6 +63,7 @@ node dist/scripts/leads-import-rd.js --apply [--since=2026-06-30] [--no-historie
   "Novo lead para você"). Negócio fechado, de arquivo ou de teste não entra no
   rodízio. O roteiro de produção é `/root/relatorios/negocios-rd/negocios-rd.sh`
   (estado, simular, aplicar, desfazer LOTE).
+
 - **O que a simulação projeta (03/11/2026).** Sem `--apply`, a saída traz também linhas `plano:` (só contagens, nomes
   de marca e ids de funcionário), sem gravar nada, nem a vez do rodízio: leads **a criar** e **ligados a um lead que
   já existia**, cada um por funil e marca (Formatação não tem marca: `—`); o **rodízio previsto** por funil e id do
@@ -228,7 +229,9 @@ do próprio RD pode já criar o negócio dessas páginas, e o intake, se rodasse
 antes dela, duplicaria. O lead entra no Funil e é atribuído à marca
 normalmente. Ligar: CRM Vendas → Landing pages → "Formulário e origem" →
 "Criar negócio no RD CRM" (decisão do Eric). Vale para qualquer página: o
-intake e a recuperação só usam regras com a chave ligada.
+intake e a recuperação só usam regras com a chave ligada. Desde a migração
+`0127`, o padrão da coluna é `false`: página criada por tela, rota ou script
+nasce desligada e só cria negócio quando uma pessoa liga.
 
 **Dono inativo**: `rd_user_map.departed_at` marca quem saiu da empresa (a 0056
 marca o ex-vendedor `69ef68ab1ca7400013f89513`). No Funil, o filtro "Dono
