@@ -8,8 +8,11 @@ import { eq, sql } from 'drizzle-orm';
 import {
   adAccounts,
   adCampaigns,
+  adCreativeUploads,
   adSets,
+  adVideoUploads,
   marketingAudienceProfiles,
+  tenants,
   WINGS_TENANT_ID,
 } from '../../db/schema/index.js';
 import { loadEnv } from '../../env.js';
@@ -63,7 +66,8 @@ afterAll(async () => {
   await harness?.drop();
 });
 
-async function cookiesFor(role: 'admin_master' | 'marketing' | 'vendedor_expansao') {
+/** A new person of that role, logged in. Use `cookiesFor` to reuse the same person. */
+async function freshSession(role: 'admin_master' | 'marketing' | 'vendedor_expansao') {
   const employee = await createEmployee(db, {
     role,
     sector:
@@ -76,7 +80,21 @@ async function cookiesFor(role: 'admin_master' | 'marketing' | 'vendedor_expansa
   });
   const token = login.cookies.find((c) => c.name === SESSION_COOKIE)?.value;
   if (!token) throw new Error('login failed in setup');
-  return { [SESSION_COOKIE]: token };
+  return { cookies: { [SESSION_COOKIE]: token }, employeeId: employee.id };
+}
+
+async function freshCookies(role: 'admin_master' | 'marketing' | 'vendedor_expansao') {
+  return (await freshSession(role)).cookies;
+}
+
+/** One person per role for the whole suite, so the uploaded media is reused. */
+const sessions = new Map<string, Record<string, string>>();
+async function cookiesFor(role: 'admin_master' | 'marketing' | 'vendedor_expansao') {
+  const existing = sessions.get(role);
+  if (existing) return existing;
+  const created = await freshCookies(role);
+  sessions.set(role, created);
+  return created;
 }
 
 /** The smallest thing the header reader accepts as a PNG of the given size. */
@@ -531,6 +549,99 @@ describe('Google campaigns through the same request', () => {
   });
 });
 
+describe('media ownership', () => {
+  it('takes media uploaded by any colleague, and refuses one from another company', async () => {
+    const mine = await cookiesFor('marketing');
+    const { cookies: theirs, employeeId: colleague } = await freshSession('marketing');
+
+    // A colleague's upload: the builder's "Escolher do Drive" hands back the
+    // creative it made for that person, so the request must accept it.
+    const theirImage = (await upload(theirs, pngOf(1080, 1080))).json<{
+      creative: { id: string };
+    }>().creative.id;
+    const payload = await draft();
+    const withTheirImage = {
+      ...payload,
+      name: `${payload.name} da colega`,
+      variations: [{ ...payload.variations[0], creativeId: theirImage }],
+    };
+    const accepted = await app.inject({
+      method: 'POST',
+      url: '/ads/campaign-requests',
+      cookies: mine,
+      payload: withTheirImage,
+    });
+    expect(accepted.statusCode).toBe(201);
+
+    // Another company's image and video are not ours, whoever uploaded them:
+    // the request answers "not found" (each with its own code), never the file.
+    const [otherTenant] = await db
+      .insert(tenants)
+      .values({
+        name: `Outra ${randomBytes(3).toString('hex')}`,
+        slug: `outra-${randomBytes(4).toString('hex')}`,
+      })
+      .returning({ id: tenants.id });
+    const [theirCreative] = await db
+      .insert(adCreativeUploads)
+      .values({
+        tenantId: otherTenant!.id,
+        mimeType: 'image/png',
+        width: 1080,
+        height: 1080,
+        byteSize: 64,
+        sha256: randomBytes(32).toString('hex'),
+        data: pngOf(1080, 1080),
+        uploadedBy: colleague,
+      })
+      .returning({ id: adCreativeUploads.id });
+    const refusedImage = await app.inject({
+      method: 'POST',
+      url: '/ads/campaign-requests',
+      cookies: mine,
+      payload: {
+        ...payload,
+        name: `${payload.name} alheia`,
+        variations: [{ ...payload.variations[0], creativeId: theirCreative!.id }],
+      },
+    });
+    expect(refusedImage.statusCode).toBe(400);
+    expect(refusedImage.json()).toMatchObject({ error: 'creative_not_found' });
+
+    const [theirVideo] = await db
+      .insert(adVideoUploads)
+      .values({
+        tenantId: otherTenant!.id,
+        mimeType: 'video/mp4',
+        byteSize: 1_000,
+        sha256: randomBytes(32).toString('hex'),
+        storageKey: `${randomBytes(6).toString('hex')}.mp4`,
+        uploadedBy: colleague,
+      })
+      .returning({ id: adVideoUploads.id });
+    const refusedVideo = await app.inject({
+      method: 'POST',
+      url: '/ads/campaign-requests',
+      cookies: mine,
+      payload: {
+        ...payload,
+        name: `${payload.name} vídeo`,
+        variations: [
+          {
+            creativeType: 'video',
+            videoId: theirVideo!.id,
+            headline: 'Leve a Wings',
+            primaryText: 'Fale com a gente.',
+            callToAction: 'LEARN_MORE',
+          },
+        ],
+      },
+    });
+    expect(refusedVideo.statusCode).toBe(400);
+    expect(refusedVideo.json()).toMatchObject({ error: 'video_not_found' });
+  });
+});
+
 describe('saved drafts', () => {
   it('saves, lists, opens and deletes a draft without any request, approval or reservation', async () => {
     const cookies = await cookiesFor('marketing');
@@ -602,6 +713,48 @@ describe('saved drafts', () => {
         })
       ).statusCode,
     ).toBe(403);
+  });
+
+  it('deletes a draft only for the person who saved it', async () => {
+    const author = await cookiesFor('marketing');
+    const payload = {
+      ...(await draft()),
+      name: `Rascunho de outra pessoa ${randomBytes(3).toString('hex')}`,
+    };
+    const saved = await app.inject({
+      method: 'POST',
+      url: '/ads/saved-drafts',
+      cookies: author,
+      payload: { draft: payload },
+    });
+    expect(saved.statusCode).toBe(201);
+    const { id } = saved.json<{ id: string }>();
+
+    // The list shows the id to everyone; deleting it must still be the author's.
+    const other = await freshCookies('marketing');
+    expect(
+      (await app.inject({ method: 'DELETE', url: `/ads/saved-drafts/${id}`, cookies: other }))
+        .statusCode,
+    ).toBe(404);
+    expect((await app.inject({ url: `/ads/saved-drafts/${id}`, cookies: author })).statusCode).toBe(
+      200,
+    );
+
+    // The list says whose draft each one is, so the screen can hide the
+    // button the server would refuse.
+    const listed = (await app.inject({ url: '/ads/saved-drafts', cookies: author })).json<{
+      drafts: { id: string; mine: boolean }[];
+    }>().drafts;
+    expect(listed.find((item) => item.id === id)?.mine).toBe(true);
+    const seenByOther = (await app.inject({ url: '/ads/saved-drafts', cookies: other })).json<{
+      drafts: { id: string; mine: boolean }[];
+    }>().drafts;
+    expect(seenByOther.find((item) => item.id === id)?.mine).toBe(false);
+
+    expect(
+      (await app.inject({ method: 'DELETE', url: `/ads/saved-drafts/${id}`, cookies: author }))
+        .statusCode,
+    ).toBe(204);
   });
 });
 
@@ -755,6 +908,40 @@ describe('POST /ads/add-ads', () => {
           url: '/ads/add-ads',
           cookies: marketing,
           payload: unknown,
+        })
+      ).statusCode,
+    ).toBe(400);
+
+    // A valid creative from another company is not "ours" either.
+    const [elsewhere] = await db
+      .insert(tenants)
+      .values({
+        name: `Outra ${randomBytes(3).toString('hex')}`,
+        slug: `outra-${randomBytes(4).toString('hex')}`,
+      })
+      .returning({ id: tenants.id });
+    const [foreignCreative] = await db
+      .insert(adCreativeUploads)
+      .values({
+        tenantId: elsewhere!.id,
+        mimeType: 'image/png',
+        width: 1080,
+        height: 1080,
+        byteSize: 64,
+        sha256: randomBytes(32).toString('hex'),
+        data: pngOf(1080, 1080),
+      })
+      .returning({ id: adCreativeUploads.id });
+    expect(
+      (
+        await app.inject({
+          method: 'POST',
+          url: '/ads/add-ads',
+          cookies: marketing,
+          payload: {
+            ...body,
+            variations: [{ ...body.variations[0], creativeId: foreignCreative!.id }],
+          },
         })
       ).statusCode,
     ).toBe(400);

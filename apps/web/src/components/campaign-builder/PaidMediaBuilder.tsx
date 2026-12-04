@@ -1177,13 +1177,15 @@ export function PaidMediaBuilder({
                   >
                     Carregar
                   </Button>
-                  <button
-                    type="button"
-                    className="link-button"
-                    onClick={() => deleteSavedDraft.mutate(item.id)}
-                  >
-                    Excluir
-                  </button>
+                  {item.mine && (
+                    <button
+                      type="button"
+                      className="link-button"
+                      onClick={() => deleteSavedDraft.mutate(item.id)}
+                    >
+                      Excluir
+                    </button>
+                  )}
                 </span>
               </li>
             ))}

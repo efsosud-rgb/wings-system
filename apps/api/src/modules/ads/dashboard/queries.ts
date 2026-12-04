@@ -968,9 +968,12 @@ export async function creatives(
   db: Database,
   days: DashboardWindow,
   now = new Date(),
+  /** Narrow to these accounts; omitted means every active account. */
+  accountIds?: string[],
 ): Promise<DashboardCreatives> {
   const window = windowOf(days, now);
-  const accounts = await activeAccounts(db);
+  const all = await activeAccounts(db);
+  const accounts = accountIds ? all.filter((account) => accountIds.includes(account.id)) : all;
   const ids = accounts.map((account) => account.id);
   const empty = { days, since: window.since, until: window.until, formats: [], creatives: [] };
   if (ids.length === 0) return empty;
@@ -996,6 +999,7 @@ export async function creatives(
       : undefined;
     const ratios = ratiosOf(totals);
     list.push({
+      adAccountId: ad.adAccountId,
       adExternalId: ad.externalId,
       name: ad.name,
       campaignName: (ad.campaignId && campaignById.get(ad.campaignId)?.name) || '',

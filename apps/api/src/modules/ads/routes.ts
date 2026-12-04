@@ -10,7 +10,7 @@ import {
   type ApprovalListItem,
   type CampaignDraft,
 } from '@wings/shared';
-import { and, asc, desc, eq, inArray, isNull, sql } from 'drizzle-orm';
+import { and, asc, desc, eq, isNull, sql } from 'drizzle-orm';
 import type { FastifyPluginAsync, FastifyRequest } from 'fastify';
 import { z } from 'zod';
 import {
@@ -20,8 +20,6 @@ import {
   adCampaignSavedDrafts,
   adChangeRequests,
   driveFiles,
-  adCreativeUploads,
-  adVideoUploads,
   auditLog,
 } from '../../db/schema/index.js';
 import { writeAudit } from '../../lib/audit.js';
@@ -38,6 +36,7 @@ import { GoogleAdsPlatformClient } from './platform/google-ads-client.js';
 import { createApprovalNotifier } from './notifiers/factory.js';
 import { requestCampaignChange } from './ops.js';
 import { createPlatformClient } from './platform/factory.js';
+import { missingMedia } from './media-owner.js';
 import { simulateChange } from './simulate.js';
 
 /**
@@ -492,27 +491,14 @@ export const adsRoutes: FastifyPluginAsync = async (app) => {
       const media = parsed.data.variations.map(variationMedia);
       const creativeIds = [...new Set(media.flatMap((item) => item.creativeIds))];
       const videoIds = [...new Set(media.flatMap((item) => item.videoIds))];
-      const known =
-        creativeIds.length === 0
-          ? []
-          : await db
-              .select({ id: adCreativeUploads.id })
-              .from(adCreativeUploads)
-              .where(inArray(adCreativeUploads.id, creativeIds));
-      if (known.length !== creativeIds.length) {
+      const missing = await missingMedia(db, { creativeIds, videoIds });
+      if (missing.images) {
         return reply.status(400).send({
           error: 'creative_not_found',
           message: 'Um dos criativos não foi encontrado. Envie a imagem de novo.',
         });
       }
-      const knownVideos =
-        videoIds.length === 0
-          ? []
-          : await db
-              .select({ id: adVideoUploads.id })
-              .from(adVideoUploads)
-              .where(inArray(adVideoUploads.id, videoIds));
-      if (knownVideos.length !== videoIds.length) {
+      if (missing.videos) {
         return reply.status(400).send({
           error: 'video_not_found',
           message: 'Um dos vídeos não foi encontrado. Envie o vídeo de novo.',
@@ -739,23 +725,11 @@ export const adsRoutes: FastifyPluginAsync = async (app) => {
       }
       // Every image and video must be ours, as for a new campaign.
       const media = parsed.data.variations.map(variationMedia);
-      const creativeIds = media.flatMap((item) => item.creativeIds);
-      const videoIds = media.flatMap((item) => item.videoIds);
-      const [images, videos] = await Promise.all([
-        creativeIds.length
-          ? db
-              .select({ id: adCreativeUploads.id })
-              .from(adCreativeUploads)
-              .where(inArray(adCreativeUploads.id, creativeIds))
-          : [],
-        videoIds.length
-          ? db
-              .select({ id: adVideoUploads.id })
-              .from(adVideoUploads)
-              .where(inArray(adVideoUploads.id, videoIds))
-          : [],
-      ]);
-      if (images.length !== new Set(creativeIds).size || videos.length !== new Set(videoIds).size) {
+      const missing = await missingMedia(db, {
+        creativeIds: media.flatMap((item) => item.creativeIds),
+        videoIds: media.flatMap((item) => item.videoIds),
+      });
+      if (missing.images || missing.videos) {
         return reply.status(400).send({
           error: 'media_missing',
           message: 'Um dos criativos enviados não foi encontrado. Envie de novo.',
