@@ -77,7 +77,9 @@ export const kairogenRoutes: FastifyPluginAsync = async (app) => {
           ip: request.ip,
           metadata: { flow: body.data.flow, reason: error.code },
         });
-        return reply.status(502).send({ error: error.code, message: error.message });
+        return reply
+          .status(error.code === 'already_connected' ? 409 : 502)
+          .send({ error: error.code, message: error.message });
       }
       await writeAudit(db, {
         actorEmployeeId: employeeId,
@@ -99,15 +101,17 @@ export const kairogenRoutes: FastifyPluginAsync = async (app) => {
       if (!deps)
         return reply.status(503).send({ error: 'not_configured', message: notConfigured.detail });
       let outcome;
+      let startedBy: string | null;
       try {
-        outcome = await pollConnection(deps);
+        ({ outcome, startedBy } = await pollConnection(deps));
       } catch (error) {
         if (!(error instanceof OAuthError)) throw error;
         return reply.status(502).send({ error: error.code, message: error.message });
       }
       if (outcome === 'connected' || outcome === 'denied' || outcome === 'expired') {
         await writeAudit(db, {
-          actorEmployeeId: request.session.actor.employeeId,
+          // Who began the flow, as the card records: a poll may be made by someone else.
+          actorEmployeeId: startedBy ?? request.session.actor.employeeId,
           action:
             outcome === 'connected'
               ? 'integrations.kairogen_connected'
@@ -115,7 +119,13 @@ export const kairogenRoutes: FastifyPluginAsync = async (app) => {
           entity: 'integration',
           entityId: 'kairogen',
           ip: request.ip,
-          metadata: { flow: 'device', ...(outcome === 'connected' ? {} : { reason: outcome }) },
+          metadata: {
+            flow: 'device',
+            ...(startedBy && startedBy !== request.session.actor.employeeId
+              ? { finishedBy: request.session.actor.employeeId }
+              : {}),
+            ...(outcome === 'connected' ? {} : { reason: outcome }),
+          },
         });
       }
       return reply.send({
@@ -150,8 +160,9 @@ export const kairogenRoutes: FastifyPluginAsync = async (app) => {
       if (!query.success || !query.data.code || !query.data.state) {
         return fail(query.success && query.data.error ? 'denied' : 'invalid_callback');
       }
+      let startedBy: string;
       try {
-        await completeCodeFlow(deps, {
+        startedBy = await completeCodeFlow(deps, {
           code: query.data.code,
           state: query.data.state,
           issuer: query.data.iss,
@@ -161,12 +172,16 @@ export const kairogenRoutes: FastifyPluginAsync = async (app) => {
         return fail(error.code);
       }
       await writeAudit(db, {
-        actorEmployeeId: employeeId,
+        // Who began the flow, as the card records: the browser may come back to someone else.
+        actorEmployeeId: startedBy,
         action: 'integrations.kairogen_connected',
         entity: 'integration',
         entityId: 'kairogen',
         ip: request.ip,
-        metadata: { flow: 'code' },
+        metadata: {
+          flow: 'code',
+          ...(startedBy !== employeeId ? { finishedBy: employeeId } : {}),
+        },
       });
       return reply.redirect(`${SETTINGS_PAGE}?kairogen=ok`);
     },

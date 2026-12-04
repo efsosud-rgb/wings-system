@@ -1,3 +1,4 @@
+import { timingSafeEqual } from 'node:crypto';
 import {
   DEFAULT_KAIROGEN_PLAN,
   KAIROGEN_PLANS,
@@ -10,9 +11,9 @@ import {
   type KairogenTool,
   type KairogenToolName,
 } from '@wings/shared';
-import { eq, sql } from 'drizzle-orm';
+import { and, eq, isNull, sql } from 'drizzle-orm';
 import type { Database } from '../../../db/client.js';
-import { employees, integrationConnections } from '../../../db/schema/index.js';
+import { employees, integrationConnections, WINGS_TENANT_ID } from '../../../db/schema/index.js';
 import { McpClient, McpError, type McpToolResult } from '../../../lib/mcp-client/index.js';
 import type { Env } from '../../../env.js';
 import { createSecretBox, type SecretBox } from '../../../lib/secret-box.js';
@@ -40,6 +41,8 @@ import {
  */
 
 export const PROVIDER = 'kairogen';
+/** The one company the system serves today; every connection row is read with it. */
+export const TENANT = WINGS_TENANT_ID;
 /** Refresh this long before the access token expires. */
 const REFRESH_MARGIN_MS = 60_000;
 
@@ -89,17 +92,33 @@ type Row = typeof integrationConnections.$inferSelect;
 
 const nowOf = (deps: KairogenDeps) => deps.now?.() ?? new Date();
 
+/**
+ * Constant-time comparison of two secrets. The length guard is on the same unit
+ * on both sides (UTF-8 bytes): a multibyte character would pass a `string.length`
+ * guard and make `timingSafeEqual` throw on buffers of different sizes.
+ */
+function sameSecret(given: string, expected: string): boolean {
+  const a = Buffer.from(given);
+  const b = Buffer.from(expected);
+  return a.length === b.length && timingSafeEqual(a, b);
+}
+
 async function row(db: Database): Promise<Row | null> {
   const found = await db.query.integrationConnections.findFirst({
-    where: eq(integrationConnections.provider, PROVIDER),
+    where: and(
+      eq(integrationConnections.tenantId, TENANT),
+      eq(integrationConnections.provider, PROVIDER),
+    ),
   });
   return found ?? null;
 }
 
-async function upsert(db: Database, values: Partial<Row>, now: Date): Promise<void> {
+type Tx = Parameters<Parameters<Database['transaction']>[0]>[0];
+
+async function upsert(db: Database | Tx, values: Partial<Row>, now: Date): Promise<void> {
   await db
     .insert(integrationConnections)
-    .values({ provider: PROVIDER, ...values, updatedAt: now })
+    .values({ tenantId: TENANT, provider: PROVIDER, ...values, updatedAt: now })
     .onConflictDoUpdate({
       target: [integrationConnections.tenantId, integrationConnections.provider],
       set: { ...values, updatedAt: now },
@@ -141,16 +160,38 @@ async function ensureClient(deps: KairogenDeps, stored: Row | null, now: Date) {
   }
   if (stored?.clientId) return { server, client: clientOf(deps, stored) };
 
+  // The row exists before the registration, so two first clicks both find it and
+  // only the first client id stored wins; the device code of the other flow is
+  // never sent with a client id the row no longer holds.
+  await deps.db
+    .insert(integrationConnections)
+    .values({ tenantId: TENANT, provider: PROVIDER, updatedAt: now })
+    .onConflictDoNothing({
+      target: [integrationConnections.tenantId, integrationConnections.provider],
+    });
   const registered = await registerClient(deps.fetch, server, deps.redirectUri);
-  await upsert(
-    deps.db,
-    {
-      clientId: registered.clientId,
-      clientSecretEnc: registered.clientSecret ? deps.box.seal(registered.clientSecret) : null,
-    },
-    now,
-  );
-  return { server, client: registered };
+  const sealed = registered.clientSecret ? deps.box.seal(registered.clientSecret) : null;
+  const [claimed] = await deps.db
+    .update(integrationConnections)
+    .set({ clientId: registered.clientId, clientSecretEnc: sealed, updatedAt: now })
+    .where(
+      and(
+        eq(integrationConnections.tenantId, TENANT),
+        eq(integrationConnections.provider, PROVIDER),
+        isNull(integrationConnections.clientId),
+      ),
+    )
+    .returning();
+  if (claimed?.clientId) {
+    return {
+      server,
+      client: { clientId: claimed.clientId, clientSecret: registered.clientSecret },
+    };
+  }
+  // Another click stored its id while this one was registering: use that one.
+  const settled = await row(deps.db);
+  if (!settled?.clientId) throw new OAuthError('registration_refused', 'Cliente não registrado.');
+  return { server, client: clientOf(deps, settled) };
 }
 
 /**
@@ -162,6 +203,17 @@ export async function startConnection(
   input: { flow: 'device' | 'code'; employeeId: string },
 ): Promise<void> {
   const now = nowOf(deps);
+  const current = await row(deps.db);
+  // A working connection is not thrown away by a click: the working tokens would
+  // stop answering until the new flow finished or expired.
+  if (current?.state === 'connected') {
+    throw new OAuthError(
+      'already_connected',
+      'A conta já está conectada. Desconecte antes de conectar de novo.',
+    );
+  }
+  // Tokens left by an abandoned flow are not kept as a second, unusable copy.
+  if (current && (current.accessTokenEnc || current.refreshTokenEnc)) await disconnect(deps);
   const { server, client } = await ensureClient(deps, await row(deps.db), now);
 
   let pending: StoredPending;
@@ -224,19 +276,26 @@ async function finishConnection(
 export type PollOutcome =
   'connected' | 'pending' | 'too_soon' | 'expired' | 'denied' | 'nothing_pending';
 
-/** One check of the token endpoint, never sooner than the server asked. */
-export async function pollConnection(deps: KairogenDeps): Promise<PollOutcome> {
+/**
+ * One check of the token endpoint, never sooner than the server asked.
+ * `startedBy` is who began the flow, so the audit records the same person the card does.
+ */
+export async function pollConnection(
+  deps: KairogenDeps,
+): Promise<{ outcome: PollOutcome; startedBy: string | null }> {
   const now = nowOf(deps);
   const stored = await row(deps.db);
   const pending = stored?.pending as StoredPending | null | undefined;
   if (!stored || stored.state !== 'pending' || !pending || pending.flow !== 'device') {
-    return 'nothing_pending';
+    return { outcome: 'nothing_pending', startedBy: null };
   }
   if (new Date(pending.expiresAt) <= now) {
     await upsert(deps.db, { state: 'disconnected', pending: null, lastError: 'expired' }, now);
-    return 'expired';
+    return { outcome: 'expired', startedBy: pending.startedBy };
   }
-  if (pending.nextPollAt && new Date(pending.nextPollAt) > now) return 'too_soon';
+  if (pending.nextPollAt && new Date(pending.nextPollAt) > now) {
+    return { outcome: 'too_soon', startedBy: pending.startedBy };
+  }
 
   const server = await discover(deps.fetch);
   try {
@@ -248,7 +307,7 @@ export async function pollConnection(deps: KairogenDeps): Promise<PollOutcome> {
       now,
     );
     await finishConnection(deps, tokens, pending.startedBy, now);
-    return 'connected';
+    return { outcome: 'connected', startedBy: pending.startedBy };
   } catch (error) {
     if (!(error instanceof OAuthError)) throw error;
     if (error.code === 'authorization_pending' || error.code === 'slow_down') {
@@ -265,19 +324,22 @@ export async function pollConnection(deps: KairogenDeps): Promise<PollOutcome> {
         },
         now,
       );
-      return 'pending';
+      return { outcome: 'pending', startedBy: pending.startedBy };
     }
     const outcome = error.code === 'denied' ? 'denied' : 'expired';
     await upsert(deps.db, { state: 'disconnected', pending: null, lastError: outcome }, now);
-    return outcome;
+    return { outcome, startedBy: pending.startedBy };
   }
 }
 
-/** The browser came back from Kairogen with a code. */
+/**
+ * The browser came back from Kairogen with a code. Answers who started the flow,
+ * so the audit names the same person the card's `connectedBy` does.
+ */
 export async function completeCodeFlow(
   deps: KairogenDeps,
   input: { code: string; state: string; issuer?: string },
-): Promise<void> {
+): Promise<string> {
   const now = nowOf(deps);
   const stored = await row(deps.db);
   const pending = stored?.pending as StoredPending | null | undefined;
@@ -286,10 +348,13 @@ export async function completeCodeFlow(
   }
   const server = await discover(deps.fetch);
   // `state` ties the answer to the request we made; `iss` to the server we asked.
-  if (pending.state === null || input.state !== pending.state) {
+  // `state` is secret, so it is compared in constant time, never byte by byte.
+  if (pending.state === null || !sameSecret(input.state, pending.state)) {
     throw new OAuthError('invalid_grant', 'A resposta não corresponde ao pedido feito.');
   }
-  if (input.issuer !== undefined && input.issuer !== server.issuer) {
+  // Kairogen always sends `iss` (`authorization_response_iss_parameter_supported`),
+  // so a missing one means the answer was not from it, or was stripped on the way.
+  if (input.issuer === undefined || input.issuer !== server.issuer) {
     throw new OAuthError('invalid_grant', 'A resposta veio de outro servidor.');
   }
   if (new Date(pending.expiresAt) <= now) {
@@ -309,6 +374,7 @@ export async function completeCodeFlow(
       now,
     );
     await finishConnection(deps, tokens, pending.startedBy, now);
+    return pending.startedBy;
   } catch (error) {
     await upsert(
       deps.db,
@@ -367,10 +433,13 @@ async function accessToken(deps: KairogenDeps, force = false): Promise<string> {
   const verdict = await deps.db.transaction(
     async (tx): Promise<{ token: string } | { failure: McpError }> => {
       await tx.execute(
-        sql`select id from integration_connections where provider = ${PROVIDER} for update`,
+        sql`select id from integration_connections where tenant_id = ${TENANT} and provider = ${PROVIDER} for update`,
       );
       const stored = await tx.query.integrationConnections.findFirst({
-        where: eq(integrationConnections.provider, PROVIDER),
+        where: and(
+          eq(integrationConnections.tenantId, TENANT),
+          eq(integrationConnections.provider, PROVIDER),
+        ),
       });
       if (!stored || stored.state !== 'connected' || !stored.accessTokenEnc) {
         return { failure: new McpError('unauthorized', 'O Kairogen não está conectado.') };
@@ -521,7 +590,8 @@ export function creditsFrom(result: McpToolResult, now: Date): KairogenCredits {
   const balance = typeof value === 'number' && Number.isFinite(value) ? value : null;
   return {
     balance,
-    raw: balance === null ? result.text.slice(0, 200) || null : null,
+    // A code, not the provider's words: its text is data and never goes to the screen.
+    detail: balance === null ? 'sem_saldo_na_resposta' : null,
     checkedAt: now.toISOString(),
   };
 }
@@ -542,7 +612,12 @@ export async function getStatus(
     .select({ connection: integrationConnections, connectedByName: employees.fullName })
     .from(integrationConnections)
     .leftJoin(employees, eq(employees.id, integrationConnections.connectedBy))
-    .where(eq(integrationConnections.provider, PROVIDER));
+    .where(
+      and(
+        eq(integrationConnections.tenantId, TENANT),
+        eq(integrationConnections.provider, PROVIDER),
+      ),
+    );
   const connection = stored?.connection;
   const now = nowOf(deps);
 

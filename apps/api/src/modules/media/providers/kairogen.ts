@@ -21,6 +21,7 @@ import {
   callKairogen,
   creditsFrom,
   PROVIDER,
+  TENANT,
   type KairogenDeps,
 } from '../../integrations/kairogen/service.js';
 import {
@@ -166,7 +167,10 @@ export interface KairogenProviderConfig {
 
 export async function planOf(db: Database): Promise<KairogenPlan> {
   const row = await db.query.integrationConnections.findFirst({
-    where: eq(integrationConnections.provider, PROVIDER),
+    where: and(
+      eq(integrationConnections.tenantId, TENANT),
+      eq(integrationConnections.provider, PROVIDER),
+    ),
   });
   const plan = row?.plan as KairogenPlan | undefined;
   return plan && KAIROGEN_PLANS.includes(plan) ? plan : DEFAULT_KAIROGEN_PLAN;
@@ -284,7 +288,10 @@ export function kairogenProvider(config: KairogenProviderConfig): MediaProvider 
   async function connectedState(db: Database): Promise<boolean> {
     if (!config.kairogen) return false;
     const row = await db.query.integrationConnections.findFirst({
-      where: eq(integrationConnections.provider, PROVIDER),
+      where: and(
+        eq(integrationConnections.tenantId, TENANT),
+        eq(integrationConnections.provider, PROVIDER),
+      ),
     });
     return row?.state === 'connected';
   }

@@ -189,7 +189,9 @@ function KairogenCard() {
             <dd className="mono">
               {current.credits?.balance != null
                 ? `${current.credits.balance.toLocaleString('pt-BR')} créditos`
-                : (current.credits?.raw ?? 'não informado')}
+                : current.credits?.detail === 'sem_saldo_na_resposta'
+                  ? 'o Kairogen respondeu sem o saldo'
+                  : 'não informado'}
             </dd>
           </div>
           <div>

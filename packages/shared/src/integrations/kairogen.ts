@@ -43,8 +43,11 @@ export interface KairogenPendingAuthorization {
 export interface KairogenCredits {
   /** Null when the balance came back in a shape the system does not recognise. */
   balance: number | null;
-  /** What Kairogen said, as text, for when `balance` is null. Never a token. */
-  raw: string | null;
+  /**
+   * A code of ours for why there is no balance, never the provider's own text:
+   * `sem_saldo_na_resposta` when `get_credits` answered without a number.
+   */
+  detail: string | null;
   checkedAt: string;
 }
 

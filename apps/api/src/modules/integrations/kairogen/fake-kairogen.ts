@@ -39,6 +39,8 @@ export interface FakeKairogenOptions {
   pollsUntilDone?: number;
   /** Generations end in failure. */
   failGenerations?: boolean;
+  /** Registration takes this long, so two clicks at once meet before either stored its id. */
+  registrationDelayMs?: number;
 }
 
 export interface FakeGeneration {
@@ -601,6 +603,9 @@ export function fakeKairogen(options: FakeKairogenOptions = {}) {
     }
     if (url === 'https://api.kairogen.ai/oauth/register') {
       if (options.refuseRegistration) return json(403, { error: 'access_denied' });
+      if (options.registrationDelayMs) {
+        await new Promise((resolve) => setTimeout(resolve, options.registrationDelayMs));
+      }
       const clientId = `client_${randomBytes(6).toString('hex')}`;
       state.clients.add(clientId);
       return json(201, { client_id: clientId, token_endpoint_auth_method: 'none' });

@@ -2,16 +2,17 @@ import { randomBytes } from 'node:crypto';
 import { SESSION_COOKIE, type KairogenStatus } from '@wings/shared';
 import { and, eq } from 'drizzle-orm';
 import type { FastifyInstance } from 'fastify';
-import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { buildApp } from '../../../app.js';
 import type { Database } from '../../../db/client.js';
-import { auditLog, integrationConnections } from '../../../db/schema/index.js';
+import { auditLog, integrationConnections, tenants } from '../../../db/schema/index.js';
 import { loadEnv } from '../../../env.js';
 import { createSecretBox } from '../../../lib/secret-box.js';
 import { createTestDatabase, type TestDatabase } from '../../../test/db.js';
 import { createEmployee, TEST_CPF_KEY, TEST_INDEX_KEY } from '../../../test/factories.js';
+import { kairogenProvider, planOf } from '../../media/providers/kairogen.js';
 import { fakeKairogen } from './fake-kairogen.js';
-import { callKairogen, creditsFrom, kairogenDepsOf } from './service.js';
+import { callKairogen, creditsFrom, kairogenDepsOf, pollConnection } from './service.js';
 
 /**
  * Connecting the system to Kairogen, against a simulated authorization server
@@ -19,6 +20,7 @@ import { callKairogen, creditsFrom, kairogenDepsOf } from './service.js';
  */
 
 const KEY = randomBytes(32).toString('base64');
+const box = createSecretBox(KEY);
 let harness: TestDatabase;
 let db: Database;
 let app: FastifyInstance;
@@ -160,6 +162,175 @@ describe('connecting by device flow', () => {
     ]);
   });
 
+  it('refuses a second flow over a working connection, and keeps the tokens serving', async () => {
+    const admin = await connect();
+    const again = await post('/integrations/kairogen/connect', admin.cookies);
+    expect(again.statusCode).toBe(409);
+    expect(again.json()).toMatchObject({ error: 'already_connected' });
+    expect((await stored())?.state).toBe('connected');
+
+    // The connection still works: a click did not take the token away from media.
+    const deps = kairogenDepsOf({
+      db,
+      env: env({ INTEGRATIONS_ENCRYPTION_KEY: KEY }),
+      kairogenFetch: transport,
+    });
+    if (!deps) throw new Error('expected deps');
+    expect(creditsFrom(await callKairogen(deps, 'get_credits'), new Date()).balance).toBe(120);
+  });
+
+  it('records the person who started the flow when someone else finishes it', async () => {
+    const starter = await sessionFor('admin_master');
+    const finisher = await sessionFor('admin_master');
+    await post('/integrations/kairogen/connect', starter.cookies);
+    fake.decideDevice('approved');
+    await skipInterval();
+
+    const deps = kairogenDepsOf({
+      db,
+      env: env({ INTEGRATIONS_ENCRYPTION_KEY: KEY }),
+      kairogenFetch: transport,
+    });
+    if (!deps) throw new Error('expected deps');
+    expect(await pollConnection(deps)).toEqual({
+      outcome: 'connected',
+      startedBy: starter.employeeId,
+    });
+
+    // The code flow names the starter too, whoever the browser comes back as.
+    fake = fakeKairogen({ refuseDeviceFlow: true });
+    await post('/integrations/kairogen/disconnect', finisher.cookies);
+    await post('/integrations/kairogen/connect', starter.cookies, { flow: 'code' });
+    const row = await stored();
+    const authorizationUrl = (row?.pending as { authorizationUrl: string }).authorizationUrl;
+    const approved = fake.approveCode(authorizationUrl);
+    const back = await app.inject({
+      url: `/integrations/kairogen/callback?code=${approved.code}&state=${approved.state}&iss=https://api.kairogen.ai`,
+      cookies: finisher.cookies,
+    });
+    expect(back.statusCode).toBe(302);
+    const connected = await db
+      .select({ actorEmployeeId: auditLog.actorEmployeeId, metadata: auditLog.metadata })
+      .from(auditLog)
+      .where(eq(auditLog.action, 'integrations.kairogen_connected'))
+      .orderBy(auditLog.at);
+    const last = connected.at(-1);
+    expect(last?.actorEmployeeId).toBe(starter.employeeId);
+    expect(last?.metadata).toMatchObject({ flow: 'code', finishedBy: finisher.employeeId });
+  });
+
+  it('reads only the connection of its company, never the first row of the table', async () => {
+    const admin = await sessionFor('admin_master');
+    const other = await db
+      .insert(tenants)
+      .values({ name: 'Outra Empresa', slug: `outra-${randomBytes(4).toString('hex')}` })
+      .returning({ id: tenants.id });
+    // The only row in the table belongs to another company; a query by provider alone
+    // finds it and would answer for us. Remove the filter and this test fails.
+    await db.insert(integrationConnections).values({
+      tenantId: other[0]!.id,
+      provider: 'kairogen',
+      state: 'connected',
+      plan: 'pro',
+      accessTokenEnc: box.seal('other-company-token'),
+    });
+    const deps = kairogenDepsOf({
+      db,
+      env: env({ INTEGRATIONS_ENCRYPTION_KEY: KEY }),
+      kairogenFetch: transport,
+    });
+    if (!deps) throw new Error('expected deps');
+    await expect(callKairogen(deps, 'get_credits')).rejects.toMatchObject({
+      code: 'unauthorized',
+    });
+    // The media provider itself asks "is it connected?" per company: their row must not
+    // make our media available, list their models or report their balance.
+    const provider = kairogenProvider({
+      kairogen: deps,
+      db,
+      brlPerCredit: 0.25,
+      monthlyCredits: 60,
+    });
+    const ctx = { db, now: () => new Date() };
+    expect(await provider.availability(ctx)).toMatchObject({ available: false });
+    expect(await provider.listModels(ctx)).toEqual([]);
+    expect(await provider.balance(ctx)).toBeNull();
+    const card = statusOf(
+      await app.inject({ url: '/integrations/kairogen', cookies: admin.cookies }),
+    );
+    expect(card.state).toBe('disconnected');
+    // Starting a flow writes our own row beside theirs, never over it.
+    await post('/integrations/kairogen/connect', admin.cookies);
+    const rows = await db
+      .select({ tenantId: integrationConnections.tenantId, state: integrationConnections.state })
+      .from(integrationConnections)
+      .where(eq(integrationConnections.provider, 'kairogen'));
+    expect(rows.find((row) => row.tenantId === other[0]!.id)?.state).toBe('connected');
+    expect(rows.find((row) => row.tenantId !== other[0]!.id)?.state).toBe('pending');
+    // The plan the media selector reads is ours too, never theirs.
+    expect(await planOf(db)).toBe('free');
+  });
+
+  it('forgets tokens left by an abandoned flow before starting a new one', async () => {
+    const admin = await sessionFor('admin_master');
+    await db.insert(integrationConnections).values({
+      provider: 'kairogen',
+      state: 'disconnected',
+      accessTokenEnc: box.seal('old-access'),
+      refreshTokenEnc: box.seal('old-refresh'),
+    });
+
+    await post('/integrations/kairogen/connect', admin.cookies);
+    const row = await stored();
+    expect(row?.state).toBe('pending');
+    expect(row?.accessTokenEnc).toBeNull();
+    expect(row?.refreshTokenEnc).toBeNull();
+  });
+
+  it('settles on one client id when two first clicks are truly simultaneous', async () => {
+    fake = fakeKairogen({ registrationDelayMs: 100 });
+    const admin = await sessionFor('admin_master');
+    const both = await Promise.all([
+      post('/integrations/kairogen/connect', admin.cookies),
+      post('/integrations/kairogen/connect', admin.cookies),
+    ]);
+    expect(both.map((response) => response.statusCode)).toEqual([200, 200]);
+    const row = await stored();
+    expect(fake.state.clients.size).toBe(2);
+    expect(fake.state.clients.has(row?.clientId ?? '')).toBe(true);
+    const deviceIds = fake.calls
+      .filter((call) => call.url.endsWith('/oauth/device_authorization'))
+      .map((call) => new URLSearchParams(call.body).get('client_id'));
+    expect(deviceIds).toHaveLength(2);
+    expect(deviceIds.every((id) => id === row?.clientId)).toBe(true);
+  });
+
+  it('keeps the first client id when another registration lands while this one is running', async () => {
+    fake = fakeKairogen({ registrationDelayMs: 200 });
+    const admin = await sessionFor('admin_master');
+    const connecting = post('/integrations/kairogen/connect', admin.cookies);
+
+    // The other click wins the row while this one is still at Kairogen registering.
+    await vi.waitFor(() =>
+      expect(fake.calls.some((call) => call.url.endsWith('/oauth/register'))).toBe(true),
+    );
+    // Stored in another transaction that also wrote more than the client id: a
+    // "set only the client id" upsert would leave that other column behind.
+    await db
+      .update(integrationConnections)
+      .set({ clientId: 'client-first', scopes: ['kairogen:read'] })
+      .where(eq(integrationConnections.provider, 'kairogen'));
+
+    expect((await connecting).statusCode).toBe(200);
+    const row = await stored();
+    expect(fake.state.clients.size).toBe(1);
+    // The losing registration did not overwrite the row.
+    expect(row?.clientId).toBe('client-first');
+    expect(row?.scopes).toEqual(['kairogen:read']);
+    const device = fake.calls.find((call) => call.url.endsWith('/oauth/device_authorization'));
+    expect(new URLSearchParams(device?.body).get('client_id')).toBe('client-first');
+  });
+
   it('slows down when told to, and gives up when the person says no', async () => {
     const admin = await sessionFor('admin_master');
     await post('/integrations/kairogen/connect', admin.cookies);
@@ -186,6 +357,8 @@ describe('connecting by device flow', () => {
     const refused = await post('/integrations/kairogen/connect', admin.cookies);
     expect(refused.statusCode).toBe(502);
     expect(refused.json()).toMatchObject({ error: 'registration_refused' });
+    // The provider's own words (`access_denied`) do not reach the browser.
+    expect(refused.json<{ message: string }>().message).not.toContain('access_denied');
 
     fake = fakeKairogen({ refuseRegistration: true });
     const manual = await buildApp({
@@ -216,6 +389,8 @@ describe('connecting by authorization code with PKCE', () => {
     const admin = await sessionFor('admin_master');
     const device = await post('/integrations/kairogen/connect', admin.cookies);
     expect(device.json()).toMatchObject({ error: 'device_flow_refused' });
+    // Nor does the provider's `unauthorized_client` reach the browser.
+    expect(device.json<{ message: string }>().message).not.toContain('unauthorized_client');
 
     const started = statusOf(
       await post('/integrations/kairogen/connect', admin.cookies, { flow: 'code' }),
@@ -241,11 +416,33 @@ describe('connecting by authorization code with PKCE', () => {
       'https://staging.wingssystem.online/administracao/integracoes?kairogen=erro',
     );
     expect((await stored())?.state).toBe('pending');
+    // A guess of the very same length is refused too, and does not throw on the buffers.
+    const forgedSameLength = await app.inject({
+      url: `/integrations/kairogen/callback?code=${approved.code}&state=${'x'.repeat(approved.state.length)}&iss=https://api.kairogen.ai`,
+      cookies: admin.cookies,
+    });
+    expect(forgedSameLength.headers.location).toContain('kairogen=erro');
+    // Same UTF-16 length, one byte longer: a length guard measured in characters
+    // would let it through and `timingSafeEqual` would throw (500) instead of refusing.
+    const forgedMultibyte = await app.inject({
+      url: `/integrations/kairogen/callback?code=${approved.code}&state=${'x'.repeat(approved.state.length - 1)}%C3%A9&iss=https://api.kairogen.ai`,
+      cookies: admin.cookies,
+    });
+    expect(forgedMultibyte.statusCode).toBe(302);
+    expect(forgedMultibyte.headers.location).toContain('kairogen=erro');
     const wrongIssuer = await app.inject({
       url: `/integrations/kairogen/callback?code=${approved.code}&state=${approved.state}&iss=https://evil.example`,
       cookies: admin.cookies,
     });
     expect(wrongIssuer.headers.location).toContain('kairogen=erro');
+
+    // `iss` is not optional: Kairogen always sends it, so a missing one is refused.
+    const withoutIssuer = await app.inject({
+      url: `/integrations/kairogen/callback?code=${approved.code}&state=${approved.state}`,
+      cookies: admin.cookies,
+    });
+    expect(withoutIssuer.headers.location).toContain('kairogen=erro');
+    expect((await stored())?.state).toBe('pending');
 
     const back = await app.inject({
       url: `/integrations/kairogen/callback?code=${approved.code}&state=${approved.state}&iss=https://api.kairogen.ai`,
@@ -284,7 +481,6 @@ describe('tokens at rest and in transit', () => {
     const everything = JSON.stringify(row);
     expect(everything).not.toContain(accessToken);
     expect(everything).not.toContain(refreshToken);
-    const box = createSecretBox(KEY);
     expect(box.open(row?.accessTokenEnc ?? '')).toBe(accessToken);
     expect(box.open(row?.refreshTokenEnc ?? '')).toBe(refreshToken);
     // Another key opens nothing.
@@ -513,13 +709,22 @@ describe('reading the balance', () => {
     expect(creditsFrom({ data: answer, text: '' }, now).balance).toBe(94);
     expect(creditsFrom({ data: { stats: answer.stats }, text: '' }, now).balance).toBeNull();
     // A number in a sentence is not a balance: "1 generation so far, 310 credits" is ambiguous.
-    expect(creditsFrom({ data: null, text: 'You have 310 credits left' }, now)).toMatchObject({
+    // And the provider's words never leave this function: only a code of ours does.
+    const sentence = 'You have 310 credits left';
+    expect(creditsFrom({ data: null, text: sentence }, now)).toMatchObject({
       balance: null,
-      raw: 'You have 310 credits left',
+      detail: 'sem_saldo_na_resposta',
     });
+    expect(JSON.stringify(creditsFrom({ data: null, text: sentence }, now))).not.toContain(
+      'credits left',
+    );
     expect(creditsFrom({ data: null, text: 'unknown' }, now)).toMatchObject({
       balance: null,
-      raw: 'unknown',
+      detail: 'sem_saldo_na_resposta',
+    });
+    expect(creditsFrom({ data: { credits_remaining: 5 }, text: '' }, now)).toMatchObject({
+      balance: 5,
+      detail: null,
     });
   });
 });
