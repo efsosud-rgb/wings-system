@@ -440,7 +440,6 @@ function shortDate(instant: number): string {
   return new Date(instant).toISOString().slice(0, 16).replace('T', ' ');
 }
 
-/** Table cells: no pipes, no newlines. */
 /** Digits of 10 or more in free text (a test's evidence, a lesson) are cut: they read as an id. */
 const LONG_DIGITS = /\d{10,}/g;
 
