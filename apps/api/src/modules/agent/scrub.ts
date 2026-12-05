@@ -16,6 +16,9 @@
 
 import { DDD_REGIONS, isValidCnpj, isValidCpf } from '@wings/shared';
 
+/** A full e-mail address: its local part may hold digits, so it is hidden as a whole. */
+export const EMAIL_PATTERN = /\b[\w.+-]+@[\w-]+(?:\.[\w-]+)+\b/g;
+
 const PATTERNS: [RegExp, string][] = [
   // CPF, formatted: 123.456.789-09
   [/\b\d{3}\.\d{3}\.\d{3}-\d{2}\b/g, '[CPF removido]'],
@@ -25,16 +28,21 @@ const PATTERNS: [RegExp, string][] = [
   [/\+55[\s.-]?\(?\d{2}\)?[\s.-]?9?\d{4}[\s.-]?\d{4}\b/g, '[telefone removido]'],
   [/\(?\b\d{2}\)?[\s.-]?9?\d{4}-\d{4}\b/g, '[telefone removido]'],
   // E-mail addresses are personal data too.
-  [/\b[\w.+-]+@[\w-]+(?:\.[\w-]+)+\b/g, '[e-mail removido]'],
+  [EMAIL_PATTERN, '[e-mail removido]'],
 ];
 
 /** A bare 11-digit CPF or 14-character CNPJ, hidden only when the check digits confirm it. */
 const BARE_CPF = /(?<![\dA-Za-z.])\d{11}(?![\dA-Za-z])/g;
 const BARE_CNPJ = /(?<![\dA-Za-z.])[0-9A-Z]{14}(?![\dA-Za-z])/g;
+/** A bare CPF/CNPJ glued to a letter or a dot ("cpf.52998224725"): still the document, hidden too. */
+const GLUED_CPF = /(?<=[A-Za-z.])\d{11}(?![\dA-Za-z])/g;
+const GLUED_CNPJ = /(?<=[A-Za-z.])\d{14}(?![\dA-Za-z])/g;
 /**
  * A Brazilian phone with no punctuation at all: 55 + DDD + 8 or 9 digits, or DDD + the
  * number. The first digit after the DDD separates a mobile (9) from a landline (2–5), and
- * the DDD has to be a real one: a 10- or 11-digit id is not a phone and stays.
+ * the DDD has to be a real one. A 10-digit id that falls in this shape (DDD + a landline
+ * prefix) cannot be told apart from a phone here, so the caller's own text is the only
+ * clue; when it matters, the id's surroundings have to say so.
  */
 const BARE_PHONE = /(?<!\d)\d{10,13}(?!\d)/g;
 
@@ -54,7 +62,9 @@ export function looksLikeBarePhone(digits: string): boolean {
 function scrubBareDigits(text: string): string {
   const cpfAndCnpj = text
     .replace(BARE_CPF, (run) => (isValidCpf(run) ? '[CPF removido]' : run))
-    .replace(BARE_CNPJ, (run) => (isValidCnpj(run) ? '[CNPJ removido]' : run));
+    .replace(BARE_CNPJ, (run) => (isValidCnpj(run) ? '[CNPJ removido]' : run))
+    .replace(GLUED_CPF, (run) => (isValidCpf(run) ? '[CPF removido]' : run))
+    .replace(GLUED_CNPJ, (run) => (isValidCnpj(run) ? '[CNPJ removido]' : run));
   // A number with a letter is a CNPJ or a code, never a phone, so the phone rule skips it.
   return cpfAndCnpj.replace(BARE_PHONE, (run) =>
     looksLikeBarePhone(run) ? '[telefone removido]' : run,

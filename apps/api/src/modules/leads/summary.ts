@@ -9,7 +9,7 @@ import { eq } from 'drizzle-orm';
 import type { Database } from '../../db/client.js';
 import { leadEvents, leads } from '../../db/schema/index.js';
 import { LlmError, type AgentLlm } from '../agent/llm.js';
-import { scrubSensitive } from '../agent/scrub.js';
+import { EMAIL_PATTERN, scrubSensitive } from '../agent/scrub.js';
 import type { LoadedLead } from './service.js';
 
 /**
@@ -36,12 +36,15 @@ const CONTACT_QUESTION =
 
 /**
  * The scrubber plus what it leaves alone on purpose elsewhere: bare digit runs. The
- * summary's own labels come first, so a formatted CNPJ and a bare number keep the words
- * this screen has always used; the shared scrubber then covers the remaining shapes.
+ * e-mail goes first: its local part may hold 8 to 14 digits, and the whole address has to
+ * be hidden as an e-mail. The summary's own labels then come, so a formatted CNPJ and a
+ * bare number keep the words this screen has always used; the shared scrubber covers the
+ * remaining shapes.
  */
 export const scrubForModel = (text: string) =>
   scrubSensitive(
     text
+      .replace(EMAIL_PATTERN, '[e-mail removido]')
       .replace(/\b\d{2}\.\d{3}\.\d{3}\/\d{4}-\d{2}\b/g, '[documento removido]')
       .replace(/\b\d{8,14}\b/g, '[número removido]'),
   );
