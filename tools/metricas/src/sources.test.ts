@@ -205,6 +205,15 @@ describe('CI failures', () => {
     expect(evidence.length).toBeLessThan(200);
   });
 
+  it('masks the values a failed assertion dumps, so the evidence never repeats them', () => {
+    const { evidence } = classifyFailure(
+      step('test', "AssertionError: expected [ '120210000000007' ] to deeply equal [ '5' ]"),
+    );
+    expect(evidence).toContain('[omitido]');
+    expect(evidence).not.toContain('120210000000007');
+    expect(evidence).toContain('AssertionError');
+  });
+
   it('never puts an unrecognised failure in either pile', () => {
     expect(classifyFailure(step('test', 'something nobody described')).kind).toBe('indeterminado');
     expect(classifyFailure(null).kind).toBe('sem_log');

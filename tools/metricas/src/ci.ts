@@ -100,6 +100,16 @@ export function classifyFailure(log: string | null): { kind: FailureKind; eviden
 
 // Built from a string so the linter does not read the ESC (27) as a control character.
 const ANSI = new RegExp(`${String.fromCharCode(27)}\\[[0-9;]*m`, 'g');
+// A failed assertion dumps whatever values it compared, and a log line can carry any of them.
+// The report repeats none: a 10+ digit run becomes "[omitido]" (removal, not the 6-digit cut the
+// review refused), while the final gate still refuses a long run that reaches it from an authored
+// field (a PR title, a review reason, a lesson).
+const VALUES = /\d{10,}/g;
+
+/** Removal, not a cut: a value dumped by a failing test is never repeated in the report. */
+export function maskValues(text: string): string {
+  return text.replace(VALUES, '[omitido]');
+}
 
 function evidenceLine(log: string, pattern: RegExp): string | null {
   for (const raw of log.split(/\r?\n/)) {
@@ -109,8 +119,10 @@ function evidenceLine(log: string, pattern: RegExp): string | null {
       .replace(/^\S*Z\s/, '')
       .replace(ANSI, '')
       .trim();
-    if (message && pattern.test(message))
-      return message.length > 180 ? `${message.slice(0, 177)}…` : message;
+    if (message && pattern.test(message)) {
+      const shown = maskValues(message);
+      return shown.length > 180 ? `${shown.slice(0, 177)}…` : shown;
+    }
   }
   return null;
 }

@@ -108,6 +108,8 @@ describe('errors before and after production', () => {
         warnings: [
           'o log de uma rodada falha não foi baixado: HTTP 403: API rate limit exceeded',
           'nao consegui ler as rodadas do CI (gh run list): HTTP 403: API rate limit exceeded',
+          // `gh` puts the run id in its own error: "Command failed: gh run view 47465403753 ...".
+          'o log de uma rodada falha não foi baixado: Command failed: gh run view 47465403753 --log-failed',
         ],
         ciFailures: [
           {
@@ -182,7 +184,8 @@ describe('the markdown', () => {
     expect(report).not.toContain('crm.ts:12');
   });
 
-  it('refuses the report when a test’s evidence carries a bare long number', () => {
+  it('masks the values a failed assertion dumps in the evidence, and still writes the report', () => {
+    // A log line can carry any value; the report never repeats it (see [omitido] in ci.ts).
     const failure: CiFailure = {
       runId: 1,
       branch: 'agente/d-t1-20261201-0000',
@@ -193,27 +196,18 @@ describe('the markdown', () => {
       evidence:
         "asserção falhou: expected [ '120210000000007' ] to deeply equal [ '120210000000005' ]",
     };
-    expect(() => renderReport(input({ ciFailures: [failure] }))).toThrow(
-      /dado pessoal \(número longo\)/,
-    );
+    const report = renderReport(input({ ciFailures: [failure] }));
+    expect(report).toContain('[omitido]');
+    expect(report).not.toContain('120210000000007');
+    expect(report).not.toContain('120210000000005');
   });
 
-  it('refuses a phone without formatting, before any cut can hide it', () => {
+  it('refuses a phone without formatting in an authored field, before any cut can hide it', () => {
     // The table cell used to cut 10+ digits to 6 and let the truncated phone leave as clean text.
     for (const title of ['lead 11987654321', 'lead 11 98765-4321']) {
       const pr = { ...mergedPr(1, 'agente/x-20261201-0000', '2026-12-02T00:00:00Z'), title };
       expect(() => renderReport(input({ mergedPrs: [pr] }))).toThrow(/dado pessoal/);
     }
-    const failure = {
-      runId: 1,
-      branch: 'agente/d-t1-20261201-0000',
-      headSha: 'abcdef1234567890',
-      createdAt: WEEK.start,
-      steps: [],
-      kind: 'real' as const,
-      evidence: 'telefone do cliente: 11987654321',
-    };
-    expect(() => renderReport(input({ ciFailures: [failure] }))).toThrow(/dado pessoal/);
   });
 
   it('never repeats the personal data in the refusal message', () => {

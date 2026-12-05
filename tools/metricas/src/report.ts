@@ -1,7 +1,7 @@
 // Builds the weekly markdown: the numbers go in tables, every gap is "—" with the reason, and no
 // row is invented. The functions that produce the numbers are pure so the tests can pin them to a
 // fixed week and fixed inputs.
-import type { CiFailure, CiRun } from './ci.js';
+import { maskValues, type CiFailure, type CiRun } from './ci.js';
 import type { Execution, ExecutionSummary } from './execution-dir.js';
 import type { Incident } from './incidents.js';
 import type { Lesson } from './lessons.js';
@@ -398,7 +398,7 @@ export function renderReport(input: ReportInput): string {
     lines.push('| --------- | ------ | ------ | ------ | ----- |');
     for (const failure of failures) {
       lines.push(
-        `| ${labelOfKind(failure.kind)} | ${cell(failure.branch)} | \`${failure.headSha.slice(0, 8)}\` | ${shortDate(failure.createdAt)} | ${cell(failure.evidence)} |`,
+        `| ${labelOfKind(failure.kind)} | ${cell(failure.branch)} | \`${failure.headSha.slice(0, 8)}\` | ${shortDate(failure.createdAt)} | ${cell(maskValues(failure.evidence))} |`,
       );
     }
     lines.push('');
@@ -454,7 +454,7 @@ export function renderReport(input: ReportInput): string {
   if (input.warnings.length > 0) {
     lines.push('## Avisos da coleta');
     lines.push('');
-    for (const warning of input.warnings) lines.push(`- ${warning}`);
+    for (const warning of input.warnings) lines.push(`- ${maskValues(warning)}`);
     lines.push('');
   }
 

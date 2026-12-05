@@ -2,7 +2,7 @@
 // failed log of the runs that failed. Nothing here writes to GitHub.
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
-import { failedStepNames, type CiFailure, type CiRun } from './ci.js';
+import { failedStepNames, maskValues, type CiFailure, type CiRun } from './ci.js';
 import type { MergedPr } from './report.js';
 
 const run = promisify(execFile);
@@ -85,9 +85,12 @@ export async function collectGitHub(
       }))
       .filter((pull) => Number.isFinite(pull.mergedAt));
   } catch (error) {
-    throw new Error(`não consegui ler os PRs do GitHub (gh pr list): ${messageOf(error)}`, {
-      cause: error,
-    });
+    throw new Error(
+      `não consegui ler os PRs do GitHub (gh pr list): ${maskValues(messageOf(error))}`,
+      {
+        cause: error,
+      },
+    );
   }
   try {
     const runsJson = JSON.parse(
@@ -113,7 +116,7 @@ export async function collectGitHub(
   } catch (error) {
     // No run id in the reason: a long one would trip the personal-data gate and kill the report
     // in exactly the degraded mode it is meant to survive.
-    const reason = `não consegui ler as rodadas do CI (gh run list): ${messageOf(error)}`;
+    const reason = `não consegui ler as rodadas do CI (gh run list): ${maskValues(messageOf(error))}`;
     warnings.push(reason);
     return { ciSource: reason, mergedPrs, runs: [], failures: [], warnings };
   }
@@ -125,7 +128,7 @@ export async function collectGitHub(
         const log = await gh(['run', 'view', String(ciRun.id), '--log-failed'], options);
         return { run: ciRun, steps: failedStepNames(log), log };
       } catch (error) {
-        warnings.push(`o log de uma rodada falha não foi baixado: ${messageOf(error)}`);
+        warnings.push(`o log de uma rodada falha não foi baixado: ${maskValues(messageOf(error))}`);
         return { run: ciRun, steps: [], log: null };
       }
     }),
