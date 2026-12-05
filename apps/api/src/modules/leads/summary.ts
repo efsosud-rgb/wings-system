@@ -34,11 +34,17 @@ const MAX_CHARS = 12_000;
 const CONTACT_QUESTION =
   /telefone|celular|whats|e-?mail|cpf|cnpj|\brg\b|documento|endere[cç]o|cep\b/i;
 
-/** The scrubber plus what it leaves alone on purpose elsewhere: bare digit runs. */
+/**
+ * The scrubber plus what it leaves alone on purpose elsewhere: bare digit runs. The
+ * summary's own labels come first, so a formatted CNPJ and a bare number keep the words
+ * this screen has always used; the shared scrubber then covers the remaining shapes.
+ */
 export const scrubForModel = (text: string) =>
-  scrubSensitive(text)
-    .replace(/\b\d{2}\.\d{3}\.\d{3}\/\d{4}-\d{2}\b/g, '[documento removido]')
-    .replace(/\b\d{8,14}\b/g, '[número removido]');
+  scrubSensitive(
+    text
+      .replace(/\b\d{2}\.\d{3}\.\d{3}\/\d{4}-\d{2}\b/g, '[documento removido]')
+      .replace(/\b\d{8,14}\b/g, '[número removido]'),
+  );
 
 const when = (iso: string) =>
   new Date(iso).toLocaleString('pt-BR', {
