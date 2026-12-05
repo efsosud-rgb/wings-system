@@ -199,6 +199,40 @@ describe('the new-lead pop-up', () => {
   });
 });
 
+describe('the e-mail reply pop-up', () => {
+  const answerOf = (leadId: string, recipientEmployeeId: string) =>
+    db.insert(crmNotifications).values({
+      recipientEmployeeId,
+      leadId,
+      kind: 'lead_email',
+      message: 'O lead respondeu por e-mail.',
+    });
+
+  it('reaches the owner only, and only while the deal is still theirs and open', async () => {
+    const owner = await createEmployee(db, { role: 'vendedor_formatacao', sector: 'comercial' });
+    const heir = await createEmployee(db, { role: 'vendedor_formatacao', sector: 'comercial' });
+    const [given, lost, moved, kept] = [
+      await arrive(owner.id),
+      await arrive(owner.id),
+      await arrive(owner.id),
+      await arrive(owner.id),
+    ];
+    for (const born of [given, lost, moved, kept]) await answerOf(born.lead.id, owner.id);
+    // A reply notice about someone else's deal raises nothing for the caller.
+    await answerOf(kept.lead.id, heir.id);
+    expect((await newLeadPopupsOf(db, owner.id)).emailReplies.map((p) => p.leadId)).toHaveLength(4);
+
+    await db.update(leads).set({ ownerEmployeeId: heir.id }).where(eq(leads.id, given.lead.id));
+    await db.update(leads).set({ won: false }).where(eq(leads.id, lost.lead.id));
+    await db.update(leads).set({ stage: 'Em contato' }).where(eq(leads.id, moved.lead.id));
+    expect((await newLeadPopupsOf(db, owner.id)).emailReplies.map((p) => p.leadId)).toEqual([
+      kept.lead.id,
+    ]);
+    // The new owner got no reply notice of their own, and the notice left behind raises nothing.
+    expect((await newLeadPopupsOf(db, heir.id)).emailReplies).toEqual([]);
+  });
+});
+
 describe('switching the owner e-mail on', () => {
   it('e-mails only the owner, and never the leads that arrived while it was off', async () => {
     const owner = await createEmployee(db, { role: 'vendedor_formatacao', sector: 'comercial' });

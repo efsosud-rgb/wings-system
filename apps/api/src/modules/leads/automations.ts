@@ -29,7 +29,7 @@ import {
   leads,
 } from '../../db/schema/index.js';
 import { contactBlock, noteContactBlocked } from './contact-block.js';
-import { changeLead, createTask, nextInRotation } from './crm.js';
+import { assignableOwner, changeLead, createTask, nextInRotation } from './crm.js';
 import type { MailAttachment } from '../google-workspace/gmail.js';
 import {
   testTransport,
@@ -276,10 +276,8 @@ async function changeOwnerAction(
     ownerId = await db.transaction((tx) => nextInRotation(tx, lead.pipeline as LeadPipeline));
     if (!ownerId) return skipped('empty_rotation');
   } else {
-    const person = await db.query.employees.findFirst({
-      where: and(eq(employees.id, config.data.to), eq(employees.status, 'active')),
-      columns: { id: true },
-    });
+    // Only someone with a sales role owns a deal, the same rule the routes follow (056-A03).
+    const person = await assignableOwner(db, config.data.to);
     if (!person) return skipped('owner_inactive');
   }
   const result = await changeLead(db, {

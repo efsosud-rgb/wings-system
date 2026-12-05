@@ -20,7 +20,6 @@ import { z } from 'zod';
 import {
   clients,
   crmStages,
-  employees,
   leadSourceRules,
   leadTrackingLinks,
   leads,
@@ -30,12 +29,12 @@ import { setInstagramManual } from './instagram-check.js';
 import { writeAudit } from '../../lib/audit.js';
 import { canChangeLeadOwner, leadInScope, leadOwnerFilter } from './access.js';
 import { activeClient, toClient } from '../clients/routes.js';
-import { changeLead } from './crm.js';
+import { assignableOwner, changeLead } from './crm.js';
 import {
   brandOfLink,
+  CompanyHiddenError,
   enqueueResearch,
   ForeignLeadError,
-  NUMBER_IN_ATTENDANCE_REPLY,
   NumberInAttendanceError,
   funnelSummary,
   listLeads,
@@ -116,19 +115,20 @@ export const leadRoutes: FastifyPluginAsync = async (app) => {
       const pipeline = body.data.pipeline || null;
       // The owner: the one named (leads.assign to name someone else), the caller, or the rotation.
       let ownerEmployeeId: string | null | undefined;
-      if (body.data.ownerEmployeeId === 'me') ownerEmployeeId = actor;
-      else if (body.data.ownerEmployeeId) {
+      if (body.data.ownerEmployeeId === 'me') {
+        // "Eu" is the same rule: only an active salesperson owns a deal, the caller included.
+        if (!(await assignableOwner(db, actor)))
+          return reply.status(400).send(invalid('Funcionário inexistente ou inativo.'));
+        ownerEmployeeId = actor;
+      } else if (body.data.ownerEmployeeId) {
         if (body.data.ownerEmployeeId !== actor && !canChangeLeadOwner(request.session.actor))
           return reply.status(403).send({
             error: 'forbidden',
             message: 'Só quem pode atribuir negociações escolhe outro dono.',
           });
-        const owner = await db.query.employees.findFirst({
-          where: eq(employees.id, body.data.ownerEmployeeId),
-          columns: { id: true, status: true },
-        });
-        if (!owner || owner.status !== 'active')
-          return reply.status(400).send(invalid('Funcionário inexistente ou inativo.'));
+        // Only someone with a sales role owns a deal: the same rule the Funil and the CSV follow.
+        const owner = await assignableOwner(db, body.data.ownerEmployeeId);
+        if (!owner) return reply.status(400).send(invalid('Funcionário inexistente ou inativo.'));
         ownerEmployeeId = owner.id;
       } else
         ownerEmployeeId =
@@ -164,12 +164,19 @@ export const leadRoutes: FastifyPluginAsync = async (app) => {
           ownerEmployeeId,
           // A seller's new lead never merges into somebody else's (or nobody's): same phone or e-mail is refused.
           mergeOnlyIfOwnedBy: leadOwnerFilter(request.session.actor, 'leads.write'),
+          // By name too, a seller only names a company they already see (059-A01).
+          companyVisibleTo: leadOwnerFilter(request.session.actor, 'leads.write'),
           event: { kind: 'lead.created_manually', actorEmployeeId: actor },
         });
       } catch (error) {
-        if (error instanceof NumberInAttendanceError)
-          return reply.status(409).send(NUMBER_IN_ATTENDANCE_REPLY);
-        if (error instanceof ForeignLeadError)
+        // A company of another team answers as an unknown one, the same as the deal's edit (059-A01).
+        if (error instanceof CompanyHiddenError)
+          return reply
+            .status(400)
+            .send({ error: 'company_not_found', message: 'Empresa não encontrada.' });
+        // "Already on another owner's deal" and "someone is attending the number" answer the same
+        // thing: a different answer would tell the caller which people are in the base (060-A01).
+        if (error instanceof NumberInAttendanceError || error instanceof ForeignLeadError)
           return reply.status(409).send({
             error: 'duplicate',
             message: 'Já existe uma negociação com este telefone ou e-mail.',
