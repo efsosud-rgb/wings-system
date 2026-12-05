@@ -13,7 +13,7 @@ Nada raspa o site do Instagram (termos da Meta e regra da casa): só API oficial
 
 ## O resultado
 
-- **Status**: `confere`, `nao_encontrado`, `nao_bate`, `pendente` (esperando o worker) e `erro` (nada decidiu: sem provedor, teto do dia, falha, ou o perfil achado sem a comparação com a empresa rodar). Perfil achado e comparação falhada não vira `confere`: a ficha mostra "Não conferido" com o motivo.
+- **Status**: `confere`, `nao_encontrado`, `nao_bate`, `pendente` (esperando o worker) e `erro` (nada decidiu: sem provedor, teto do dia, falha, ou o perfil achado sem a comparação com a empresa rodar). Perfil achado só vira `confere` quando o modelo comparou (inclusive quando respondeu `sem_dados`); sem comparação (sem empresa ou site no formulário, sem modelo, teto do dia ou falha) a ficha mostra "Não conferido" com o motivo.
 - **Fonte**: `meta`, `busca` ou `nenhuma`; mais quando foi conferido e, vindo da Meta, seguidores e posts.
 - **Suspeito e falso** (regras do Eric de 15/10): `nao_encontrado` é **suspeito**; só vira **falso** quando o perfil não apareceu nem na Meta nem na busca, as duas tendo olhado. Um passo pulado, recusado pelo teto ou que falhou não olhou: fica suspeito. `nao_bate` e `erro` não entram na conta. Um formato inválido é suspeito (nenhuma busca rodou).
 - A **correção do vendedor** (Marcar como confere / Marcar como falso / Desfazer) vale mais que a máquina, fica na linha do tempo (`instagram.corrected`, com quem fez) e o resultado automático continua guardado. Os filtros e as estatísticas leem o veredito efetivo (`leads.instagram_verdict_effective`).
