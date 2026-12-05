@@ -255,4 +255,45 @@ describe('CRM Vendas → Landing pages', () => {
     renderPage();
     expect(await screen.findByText('Nenhuma regra do Meta ainda.')).toBeTruthy();
   });
+
+  it('asks before removing a rule, and only removes it on the answer', async () => {
+    const answer = get.getMockImplementation()!;
+    get.mockImplementation(async (path: string) => {
+      if (path === '/leads/source-rules')
+        return {
+          rules: [
+            {
+              id: 'r1',
+              kind: 'meta_form',
+              pattern: '1234567890',
+              clientId: 'c1',
+              clientName: 'Casal do Churros',
+              pipeline: 'expansao',
+              brand: null,
+            },
+          ],
+        };
+      return answer(path);
+    });
+    renderPage();
+    const row = (await screen.findByText('1234567890')).closest('tr') as HTMLElement;
+    fireEvent.click(within(row).getByRole('button', { name: 'Remover' }));
+    // The rule is not gone on the first click: the question names what breaks.
+    expect(del).not.toHaveBeenCalled();
+    const dialog = screen.getByRole('alertdialog');
+    expect(within(dialog).getByText('Remover esta regra?')).toBeTruthy();
+    expect(dialog.textContent).toContain('1234567890');
+    expect(dialog.textContent).toContain('Casal do Churros');
+
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Cancelar' }));
+    expect(screen.queryByRole('alertdialog')).toBeNull();
+    expect(del).not.toHaveBeenCalled();
+
+    fireEvent.click(within(row).getByRole('button', { name: 'Remover' }));
+    fireEvent.click(
+      within(screen.getByRole('alertdialog')).getByRole('button', { name: 'Remover regra' }),
+    );
+    await waitFor(() => expect(del).toHaveBeenCalledWith('/leads/source-rules/r1'));
+    await waitFor(() => expect(screen.queryByRole('alertdialog')).toBeNull());
+  });
 });
