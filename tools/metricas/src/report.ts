@@ -442,11 +442,28 @@ function shortDate(instant: number): string {
 
 /** Digits of 10 or more in free text (a test's evidence, a lesson) are cut: they read as an id. */
 const LONG_DIGITS = /\d{10,}/g;
+const BACKTICK = '`';
 
-/** Table cells: no pipes, no newlines, and no bare number long enough to look like a person's. */
+// Free text repeats the reviewer's code: backticked identifiers, quoted regexes and
+// `file.ts:12` references. In full they buried the reason and looked like ids.
+const CALL = /[A-Za-z_$][\w$]*\(\.{0,3}\)?/g;
+const QUOTED = new RegExp(`${BACKTICK}[^${BACKTICK}]*${BACKTICK}`, 'g');
+const REGEX = /\/\S*?\/[a-z]*/g;
+
+/**
+ * One line for a table cell: pipes escaped, code shortened, and any run of 10+ digits cut (a test's
+ * value can be a person's number).
+ */
 function cell(text: string): string {
-  const flat = text.replace(/\|/g, '/').replace(/\s+/g, ' ').trim();
-  return flat.replace(LONG_DIGITS, (run) => `${run.slice(0, 6)}…`) || SEPARATE;
+  const flat = text
+    .replace(QUOTED, '…')
+    .replace(REGEX, '…')
+    .replace(/\|/g, '/')
+    .replace(/\s+/g, ' ')
+    .replace(CALL, '…')
+    .replace(LONG_DIGITS, (run) => `${run.slice(0, 6)}…`)
+    .trim();
+  return flat || SEPARATE;
 }
 
 const PERSONAL_DATA: { name: string; pattern: RegExp }[] = [
@@ -462,6 +479,7 @@ const PHONE_WITH_SEPARATOR =
 // is refused unless it is part of a timestamp ("2026-12-03T...") or this tool's own execution-id
 // pattern ("d-t116-20261203-0330").
 const RUN_OF_DIGITS = /\d{10,}/g;
+const PHONE = /(?:\+?55\s*)?\(?\d{2}\)?\s?9?\d{4}[\s.-]\d{4}\b/g;
 const ID_PREFIX = /[dt]-\w+-\d{8}-$/;
 const INSTANT = /^\d{4}-\d{2}-\d{2}T/;
 
@@ -483,7 +501,12 @@ export function findPersonalData(text: string): PersonalDataCheck[] {
   for (const match of text.matchAll(RUN_OF_DIGITS)) {
     const before = text.slice(Math.max(0, match.index - 12), match.index);
     const after = text.slice(match.index + match[0].length);
-    if (INSTANT.test(`${match[0]}${after}`) || ID_PREFIX.test(before)) continue;
+    if (
+      INSTANT.test(`${match[0]}${after}`) ||
+      ID_PREFIX.test(before) ||
+      PHONE.test(text.slice(Math.max(0, match.index - 16), match.index + match[0].length + 8))
+    )
+      continue;
     found.push({ kind: 'número longo', match: match[0] });
     break;
   }

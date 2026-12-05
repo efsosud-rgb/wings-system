@@ -338,6 +338,8 @@ describe('errors before and after production', () => {
       createdAt,
     });
     expect(weekRunsOf([run(WEEK.start - 1), run(WEEK.start), run(WEEK.end)], WEEK)).toHaveLength(1);
+    // A failed run from three weeks earlier is in the last 500 but not in the week's count.
+    expect(weekRunsOf([run(WEEK.start - 21 * 86_400_000)], WEEK)).toHaveLength(0);
   });
 });
 
@@ -349,6 +351,8 @@ describe('the markdown', () => {
     expect(findPersonalData('tel (11) 3456-7890')[0]?.kind).toBe('telefone');
     expect(findPersonalData('cpf 123.456.789-01')[0]?.kind).toBe('CPF');
     expect(findPersonalData('id 12345678901')[0]?.kind).toBe('número longo');
+    // A Windows timestamp glued to the folder's HHMM clock is not a person's id.
+    expect(findPersonalData('2026-12-03T03:20:00Z d-t113-20261203-0320111')).toEqual([]);
     expect(findPersonalData('cpf 12345678901')[0]?.kind).toBe('número longo');
   });
 
@@ -359,6 +363,25 @@ describe('the markdown', () => {
     };
     expect(() => renderReport(input({ mergedPrs: [pr] }))).toThrow(/dado pessoal \(e-mail\)/);
     expect(() => assertNoPersonalData('contato 11987654321')).toThrow(/dado pessoal/);
+  });
+
+  it('shortens code in a review reason instead of cutting it into a fake number', () => {
+    const blocker =
+      '**Dado pessoal sai no erro.** Em `apps/api/src/crm.ts:12` esperava ' +
+      '/@\\+?\\d{10,}/ e a consulta atualiza a linha (set state = pending).';
+    const row = execution({
+      id: 'd-t9-20261201-0000',
+      prNumber: 9,
+      review: {
+        ...review('reprovado'),
+        text: 'VEREDITO: REPROVADO\n\n## Bloqueios\n\n1. ' + blocker + '\n',
+      },
+    });
+    const report = renderReport(input({ executions: [row] }));
+    expect(report).toContain(
+      '| reprovado | **Dado pessoal sai no erro.** Em … esperava … e a consulta atualiza a linha',
+    );
+    expect(report).not.toContain('crm.ts:12');
   });
 
   it('cuts a long number in a test’s evidence instead of refusing the whole report', () => {

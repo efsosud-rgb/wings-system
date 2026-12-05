@@ -164,6 +164,17 @@ describe('CI failures', () => {
     ).toBe('real');
   });
 
+  it('does not take a test name that says "rate limit" for a rate-limit error', () => {
+    expect(
+      classifyFailure(
+        step('test', '✓ a timeout and a rate limit answer 502 in words, count the call'),
+      ).kind,
+    ).toBe('indeterminado');
+    expect(classifyFailure(step('clone', 'API rate limit exceeded for user ID 1')).kind).toBe(
+      'flaky',
+    );
+  });
+
   it('keeps the message without the job and timestamp, and cuts it short', () => {
     const long = 'x'.repeat(400);
     const { evidence } = classifyFailure(step('Fluxos', `AssertionError: ${long}`));

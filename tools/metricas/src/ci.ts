@@ -54,7 +54,8 @@ export const RULES: Rule[] = [
   },
   {
     kind: 'flaky',
-    pattern: /rate[- ]limit|secondary rate/i,
+    // A test named "a timeout and a rate limit answer 502" must not count: only the error sentence does.
+    pattern: /rate limit exceeded|secondary rate limit|API rate limit/i,
     reason: 'limite de uso da API do GitHub no clone/instalação',
   },
   {

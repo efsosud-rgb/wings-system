@@ -47,10 +47,13 @@ async function main(): Promise<void> {
   const summaries: ExecutionSummary[] = executions.map((execution) => summaryOf(execution));
 
   const failures = dedupeFailures(
-    github.failures.map((failure) => {
-      const { kind, evidence } = classifyFailure(failure.log);
-      return failureOf(failure, kind, evidence);
-    }),
+    github.failures
+      // A failed run outside the window (the list is the last 500, not the week) is not this week.
+      .filter((failure) => isInPeriod(failure.run.createdAt, period))
+      .map((failure) => {
+        const { kind, evidence } = classifyFailure(failure.log);
+        return failureOf(failure, kind, evidence);
+      }),
   );
 
   const incidentsPath = join(repo, INCIDENTS_PATH);
