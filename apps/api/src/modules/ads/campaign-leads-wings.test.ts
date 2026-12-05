@@ -1,6 +1,6 @@
 import { CAMPAIGN_LEADS_SINCE } from '@wings/shared';
 import { eq } from 'drizzle-orm';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import type { Database } from '../../db/client.js';
 import { adAds, adCampaigns, adSets, campaignLeads, leads } from '../../db/schema/index.js';
 import { createSecretBox } from '../../lib/secret-box.js';
@@ -415,5 +415,55 @@ describe('the sync with RD', () => {
     expect(result).toMatchObject({ deals: 1, paired: 1 });
     expect(result.wingsLeads).toBeGreaterThanOrEqual(1);
     expect(CAMPAIGN_LEADS_SINCE).toBe('2026-09-28T00:00:00-03:00');
+  });
+});
+
+describe('RD that repeats its own cursor', () => {
+  it('ends the sync after the repeated page instead of looping the 15-minute cycle forever', async () => {
+    let calls = 0;
+    const stuck = (async (input: unknown) => {
+      const url = new URL(String(input));
+      if (url.pathname === '/api/v1/deal_pipelines') {
+        return new Response(
+          JSON.stringify([
+            {
+              name: 'Formatação',
+              deal_stages: [
+                { id: 's1', name: 'Sem contato' },
+                { id: 's2', name: 'Tentando contato' },
+              ],
+            },
+          ]),
+          { status: 200, headers: { 'content-type': 'application/json' } },
+        );
+      }
+      if (url.pathname === '/api/v1/deals') {
+        calls += 1;
+        // A build without the guard keeps asking forever; fail fast instead of
+        // hanging the suite.
+        if (calls > 20) throw new Error('runaway pagination');
+        return new Response(
+          JSON.stringify({
+            deals: [deal('STUCK', '2026-10-08T08:08:00.000-03:00', {})],
+            has_more: true,
+            next_page: 'stuck',
+          }),
+          { status: 200, headers: { 'content-type': 'application/json' } },
+        );
+      }
+      return new Response('{}', { status: 200, headers: { 'content-type': 'application/json' } });
+    }) as typeof fetch;
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const result = await syncCampaignLeads(db, {
+      rdCrmToken: 'crm-token',
+      rdMarketing: null,
+      box,
+      now: NOW,
+      fetchImpl: stuck,
+    });
+    warn.mockRestore();
+    expect(calls).toBe(2);
+    // Both pages held the same deal; the reader counted it twice but stopped.
+    expect(result.deals).toBe(2);
   });
 });
