@@ -114,8 +114,8 @@ export async function collectGitHub(
       createdAt: Date.parse(item.createdAt),
     }));
   } catch (error) {
-    // No run id in the reason: a long one would trip the personal-data gate and kill the report
-    // in exactly the degraded mode it is meant to survive.
+    // The reason can carry a run id (gh puts it in its own error); mask it so the degraded mode,
+    // which exists to survive this failure, still produces a report.
     const reason = `não consegui ler as rodadas do CI (gh run list): ${maskValues(messageOf(error))}`;
     warnings.push(reason);
     return { ciSource: reason, mergedPrs, runs: [], failures: [], warnings };
