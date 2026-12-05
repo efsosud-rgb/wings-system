@@ -40,6 +40,7 @@ import {
   useSaveLandingPage,
 } from '../api/expansion.js';
 import { useMediaProviders, useSaveKairogenPlan } from '../api/media.js';
+import { ConfirmDialog } from '../components/agenda/ConfirmDialog.js';
 import { providerHolding } from '../components/media-studio/ProviderStrip.js';
 import { LoadFailure } from '../components/LoadFailure.js';
 import { Alert, Button, Field, Input } from '../components/ui.js';
@@ -581,6 +582,9 @@ function ExpansionIntakeSection() {
   const remove = useRemoveLandingPage();
   const [identifier, setIdentifier] = useState('');
   const [brand, setBrand] = useState('');
+  // Removing takes the page out of the list for good (the neighbour button only switches it off):
+  // ask first, so a brand does not stop feeding the funnel by a stray click.
+  const [removing, setRemoving] = useState<{ identifier: string; brand: string } | null>(null);
 
   if (!canManage || pages.isLoading) return null;
   if (!pages.data) {
@@ -622,7 +626,10 @@ function ExpansionIntakeSection() {
               type="button"
               variant="ghost"
               disabled={remove.isPending}
-              onClick={() => remove.mutate(page.identifier)}
+              onClick={() => {
+                remove.reset();
+                setRemoving({ identifier: page.identifier, brand: page.brand });
+              }}
             >
               Remover
             </Button>
@@ -630,6 +637,34 @@ function ExpansionIntakeSection() {
           </li>
         ))}
       </ul>
+      {removing && (
+        <ConfirmDialog
+          title="Remover esta página de Expansão?"
+          confirmLabel="Remover página"
+          busyLabel="Removendo…"
+          busy={remove.isPending}
+          error={
+            remove.error instanceof ApiError
+              ? remove.error.message
+              : remove.error
+                ? 'Não foi possível remover. Nada foi salvo.'
+                : null
+          }
+          onCancel={() => {
+            remove.reset();
+            setRemoving(null);
+          }}
+          onConfirm={() =>
+            remove.mutate(removing.identifier, { onSuccess: () => setRemoving(null) })
+          }
+        >
+          <p>
+            {removing.brand} (<span className="mono">{removing.identifier}</span>) sai da lista de
+            conversões: as conversões dele deixam de virar negócio no funil Expansão. Para voltar,
+            basta cadastrar de novo.
+          </p>
+        </ConfirmDialog>
+      )}
       <form
         className="integration-plan"
         onSubmit={(event) => {

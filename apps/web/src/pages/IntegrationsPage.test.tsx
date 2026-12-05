@@ -1,18 +1,20 @@
 import type { KairogenStatus } from '@wings/shared';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const get = vi.fn();
 const post = vi.fn();
 const put = vi.fn();
+const del = vi.fn();
 vi.mock('../api/client.js', async (original) => ({
   ...(await original<typeof import('../api/client.js')>()),
   api: {
     get: (path: string) => get(path),
     post: (path: string, body?: unknown) => post(path, body),
     put: (path: string, body?: unknown) => put(path, body),
+    delete: (path: string) => del(path),
   },
 }));
 
@@ -195,5 +197,58 @@ describe('Configurações → Integrações when the reads fail', () => {
       ),
     ).toBeTruthy();
     expect(screen.queryByRole('button', { name: 'Conectar' })).toBeNull();
+  });
+});
+
+describe('Configurações → Integrações → Entrada de leads de Expansão', () => {
+  /** Every read answers as failed except the ones the given map provides. */
+  const only = (answers: Record<string, unknown>) =>
+    get.mockImplementation(async (path: string) => {
+      if (path in answers) return answers[path];
+      throw new Error(`unexpected GET ${path}`);
+    });
+
+  const admin = {
+    employeeId: 'e1',
+    fullName: 'Gerente',
+    email: 'g@wingscompany.com.br',
+    cargo: 'Gerente',
+    role: 'admin_master',
+    sector: 'comercial',
+    isSectorManager: false,
+    tracksTime: false,
+    permissions: { 'integrations.manage': 'all' },
+    lastLoginAt: null,
+    sessionExpiresAt: '2026-09-23T23:00:00Z',
+  };
+
+  const expansions = {
+    enabled: true,
+    landingPages: [{ identifier: 'conversao-teste', brand: 'Marca de teste', active: true }],
+  };
+
+  it('asks before removing a page from the intake, and only removes it on the answer', async () => {
+    only({ '/auth/me': { user: admin }, '/expansion/landing-pages': expansions });
+    renderPage();
+    const item = (await screen.findByText('Marca de teste')).closest('li') as HTMLElement;
+    fireEvent.click(within(item).getByRole('button', { name: 'Remover' }));
+    // Not on the first click: the question names the page and what stops happening.
+    expect(del).not.toHaveBeenCalled();
+    const dialog = screen.getByRole('alertdialog');
+    expect(dialog.textContent).toContain('conversao-teste');
+    expect(dialog.textContent).toContain('Marca de teste');
+
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Cancelar' }));
+    expect(screen.queryByRole('alertdialog')).toBeNull();
+    expect(del).not.toHaveBeenCalled();
+
+    fireEvent.click(within(item).getByRole('button', { name: 'Remover' }));
+    fireEvent.click(
+      within(screen.getByRole('alertdialog')).getByRole('button', { name: 'Remover página' }),
+    );
+    await waitFor(() =>
+      expect(del).toHaveBeenCalledWith('/expansion/landing-pages/conversao-teste'),
+    );
+    await waitFor(() => expect(screen.queryByRole('alertdialog')).toBeNull());
   });
 });
