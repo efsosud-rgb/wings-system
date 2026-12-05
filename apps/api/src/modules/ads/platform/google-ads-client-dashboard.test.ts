@@ -240,6 +240,18 @@ describe('search ads and their schedule (28/09)', () => {
     expect(await account().getInsights('ad_set', '2026-09-10', '2026-09-16')).toEqual([]);
   });
 
+  it('refuses a date that is not YYYY-MM-DD before it reaches the ad query', async () => {
+    // adInsights built its WHERE straight from the argument, so a value with a
+    // quote went into the GAQL string while every other query went through
+    // dateBounds.
+    const api = fakeGoogleApi({});
+    const google = new GoogleAdsPlatformClient(api.reader, NOW);
+    await expect(google.getInsights('ad', "2026-09-10' OR 1=1 --", '2026-09-16')).rejects.toThrow(
+      /invalid since date/i,
+    );
+    expect(api.searchCalls('ad_group_ad')).toHaveLength(0);
+  });
+
   it("reads the campaign's start and end, and Google's far-future end as no end", async () => {
     const campaigns = await account().listCampaigns();
     expect(campaigns.find((campaign) => campaign.id === '100')).toMatchObject({

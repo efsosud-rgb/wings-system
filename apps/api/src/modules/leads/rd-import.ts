@@ -24,7 +24,7 @@ import {
   rdUserMap,
   leadStageHistory,
 } from '../../db/schema/index.js';
-import { rdCrmGetter } from '../ads/funnel-sync.js';
+import { rdAllPages, rdCrmGetter } from '../ads/funnel-sync.js';
 import { shapeOf } from '../media/kairogen-adapter.js';
 import { brandKey } from './brands.js';
 import { announceLeadArrival } from './crm-alerts.js';
@@ -123,24 +123,13 @@ export function rdCrmReader(
       return Array.isArray(body) ? body : (body.users ?? []);
     },
     async deals(period) {
-      const deals: RdDealRow[] = [];
-      let next: string | null = null;
-      do {
-        const params: Record<string, string> = { limit: '200' };
-        if (period) {
-          params.created_at_period = 'true';
-          params.start_date = `${ymd(period.since)}T00:00:00`;
-          params.end_date = `${ymd(period.until)}T23:59:59`;
-        }
-        if (next) params.next_page = next;
-        const page: { deals?: RdDealRow[]; has_more?: boolean; next_page?: string } = await get(
-          '/deals',
-          params,
-        );
-        deals.push(...(page.deals ?? []));
-        next = page.has_more && page.next_page ? page.next_page : null;
-      } while (next);
-      return deals;
+      const params: Record<string, string> = { limit: '200' };
+      if (period) {
+        params.created_at_period = 'true';
+        params.start_date = `${ymd(period.since)}T00:00:00`;
+        params.end_date = `${ymd(period.until)}T23:59:59`;
+      }
+      return rdAllPages<RdDealRow>(get, params);
     },
     async dealContacts(dealId) {
       const body = await get<{ contacts?: RdContactRow[] }>(`/deals/${dealId}/contacts`, {});
