@@ -9,6 +9,7 @@ import {
   promptOf,
   researchInputOf,
   scrubResearchText,
+  withoutPartnerValues,
   sourceOfField,
   sourcesOf,
 } from './lead-research.js';
@@ -326,6 +327,39 @@ describe('reading the answer', () => {
       PAGES,
     );
     expect(fields[0]?.value).toBe('Contato: [e-mail removido]');
+  });
+});
+
+describe('withoutPartnerValues (LGPD: the lead never carries a partner name)', () => {
+  const partners = ['Ana Clara de Souza', 'Joao Pedro Lima'];
+  it('drops a value that names a partner, whatever page it cites, and keeps the rest', () => {
+    const fields = fieldsOfText(
+      '{"activity":{"value":"Rede de açaí, do sócio Ana Clara de Souza","source":"https://acai.example.com.br/sobre","reason":null},' +
+        '"location":{"value":"Campinas/SP","source":"https://acai.example.com.br/sobre","reason":null}}',
+      PAGES,
+    );
+    const out = withoutPartnerValues(fields, partners);
+    expect(out.find((f) => f.key === 'activity')).toMatchObject({
+      value: null,
+      reason: 'O texto nomeia uma pessoa; o dado não foi guardado',
+      sourceUrl: null,
+    });
+    expect(out.find((f) => f.key === 'location')).toMatchObject({
+      value: 'Campinas/SP',
+      sourceUrl: 'https://acai.example.com.br/sobre',
+    });
+  });
+
+  it('matches the QSA name through case and accents, and leaves a value that only looks similar', () => {
+    const fields = fieldsOfText(
+      '{"activity":{"value":"Atendida por ANA CLARA DE SOUZA","source":"https://acai.example.com.br/sobre","reason":null},' +
+        '"location":{"value":"Avenida Ana Clara, Campinas/SP","source":"https://acai.example.com.br/sobre","reason":null}}',
+      PAGES,
+    );
+    const out = withoutPartnerValues(fields, ['ana clara de souza']);
+    expect(out.find((f) => f.key === 'activity')?.value).toBeNull();
+    // A street named after the person is not the person: every word of the name has to appear.
+    expect(out.find((f) => f.key === 'location')?.value).toBe('Avenida Ana Clara, Campinas/SP');
   });
 });
 

@@ -13,17 +13,23 @@ import { researchFailureReasonOf, runEnrichLeadJob, type EnrichLeadOutput } from
 
 describe('researchFailureReasonOf', () => {
   it('tells a refused key, no credit, a rate limit, another status and no answer apart, naming none of them by key', () => {
-    expect(researchFailureReasonOf('OpenRouter answered 401')).toMatch(/recusou a chave do worker \(401\/403\)/);
+    expect(researchFailureReasonOf('OpenRouter answered 401')).toMatch(
+      /recusou a chave do worker \(401\/403\)/,
+    );
     expect(researchFailureReasonOf('OpenRouter answered 403')).toMatch(/recusou a chave/);
     expect(researchFailureReasonOf('OpenRouter answered 402')).toMatch(/sem crédito \(402\)/);
-    expect(researchFailureReasonOf('OpenRouter answered 429')).toMatch(/limitou as chamadas \(429\)/);
-    expect(researchFailureReasonOf('OpenRouter answered 503')).toMatch(/respondeu com erro \(503\)/);
+    expect(researchFailureReasonOf('OpenRouter answered 429')).toMatch(
+      /limitou as chamadas \(429\)/,
+    );
+    expect(researchFailureReasonOf('OpenRouter answered 503')).toMatch(
+      /respondeu com erro \(503\)/,
+    );
     expect(researchFailureReasonOf('OpenRouter did not answer (TimeoutError)')).toBe(
       'A pesquisa não terminou (o provedor não respondeu); nada foi inventado',
     );
-    expect(researchFailureReasonOf('OpenRouter answered without the JSON that was asked for')).toMatch(
-      /não no formato pedido/,
-    );
+    expect(
+      researchFailureReasonOf('OpenRouter answered without the JSON that was asked for'),
+    ).toMatch(/não no formato pedido/);
   });
 });
 
@@ -51,6 +57,23 @@ const FINDING: LeadResearchFinding = {
   model: 'anthropic/claude-haiku-4.5',
   costUsdMicro: 31_000,
 };
+
+/** The Receita's answer for the lead's CNPJ, with the QSA names the test gives. */
+function cnpjRecord(partners: string[]) {
+  return {
+    cnpj: CNPJ,
+    legalName: 'AÇAÍ DA FILA LTDA',
+    tradeName: 'Açaí da Fila',
+    capitalSocialBrl: 100_000,
+    openedAt: '2015-03-01',
+    mainActivity: 'Comércio de alimentos',
+    size: 'ME',
+    city: 'Campinas',
+    uf: 'SP',
+    status: 'ATIVA',
+    partners,
+  };
+}
 
 function fakeProvider(
   options: { finding?: LeadResearchFinding; fail?: boolean; reserveUsdMicro?: number } = {},
@@ -134,6 +157,7 @@ describe('the company research step of enrich_lead', () => {
     research: LeadResearchProvider | null,
     researchDailyUsd = 1,
     researchSince: Date | null = null,
+    partners: string[] | null = null,
   ) {
     return insertJob(leadId).then(
       (job) =>
@@ -144,7 +168,7 @@ describe('the company research step of enrich_lead', () => {
             enrichment: {
               zapi: null,
               search: null,
-              cnpj: { lookup: async () => null },
+              cnpj: { lookup: async () => (partners ? cnpjRecord(partners) : null) },
               budget: { dailyUsd: 2, searchUsdPerQuery: 0.005, researchDailyUsd },
               research,
               researchSince,
@@ -287,6 +311,49 @@ describe('the company research step of enrich_lead', () => {
     ).toBe(false);
   });
 
+  it('drops a value that names one of the partners the CNPJ brought, and keeps the rest', async () => {
+    const leadId = await companyLead();
+    const finding: LeadResearchFinding = {
+      ...FINDING,
+      fields: FINDING.fields.map((field) =>
+        field.key === 'activity'
+          ? { ...field, value: 'Rede de açaí do sócio Ana Clara de Souza' }
+          : field,
+      ),
+    };
+    const { provider } = fakeProvider({ finding });
+    // The worker finds the CNPJ from the paid search's snippets, and the QSA names the partner.
+    const search: WebSearch = {
+      search: async () => [
+        { title: 'Açaí da Fila', url: 'https://acai.example.com.br/', snippet: `CNPJ ${CNPJ}` },
+      ],
+    };
+    await runEnrichLeadJob(
+      await insertJob(leadId),
+      baseContext({
+        db: database.pool,
+        enrichment: {
+          zapi: null,
+          search,
+          cnpj: { lookup: async () => cnpjRecord(['ANA CLARA DE SOUZA']) },
+          budget: { dailyUsd: 2, searchUsdPerQuery: 0.005, researchDailyUsd: 1 },
+          research: provider,
+          researchSince: null,
+        },
+      }),
+    );
+    const research = await researchOf(leadId);
+    expect(research?.fields.find((field) => field.key === 'activity')).toEqual({
+      key: 'activity',
+      value: null,
+      reason: 'O texto nomeia uma pessoa; o dado não foi guardado',
+      sourceUrl: null,
+    });
+    expect(research?.fields.find((field) => field.key === 'location')?.value).toBe('Campinas/SP');
+    // The name is nowhere in what the lead keeps.
+    expect(JSON.stringify(await leadRow(leadId))).not.toMatch(/Ana Clara/);
+  });
+
   it('skips with the reason, and spends nothing, when the form brought no company data', async () => {
     const leadId = await companyLead({
       company_name: null,
@@ -301,7 +368,8 @@ describe('the company research step of enrich_lead', () => {
     expect(output.costUsdMicro).toBe(0);
     expect(await researchOf(leadId)).toMatchObject({
       status: 'skipped',
-      reason: 'O formulário não trouxe dado da empresa (nome, site, Instagram ou e-mail corporativo)',
+      reason:
+        'O formulário não trouxe dado da empresa (nome, site, Instagram ou e-mail corporativo)',
     });
     expect((await ledger(leadId)).map((row) => [row.status, row.usd_micro])).toEqual([
       ['skipped', 0],
@@ -409,7 +477,13 @@ describe('the company research step of enrich_lead', () => {
     const { provider, inputs } = fakeProvider();
     const output = await run(leadId, provider);
     expect(inputs).toEqual([
-      { leadId, companyName: null, website: null, instagram: null, emailDomain: 'acaidafila.com.br' },
+      {
+        leadId,
+        companyName: null,
+        website: null,
+        instagram: null,
+        emailDomain: 'acaidafila.com.br',
+      },
     ]);
     expect(JSON.stringify(inputs)).not.toMatch(/ana\.souza|@|11\.?222/);
     expect(output.steps.web_research).toBe('done');
@@ -477,7 +551,12 @@ describe('the company research step of enrich_lead', () => {
 
     it('asks again for the research only: the paid searches are not repeated and what the first run found stays', async () => {
       const links = [
-        { kind: 'linkedin', url: 'https://www.linkedin.com/in/ana-souza', title: 'Ana Souza', snippet: 'x' },
+        {
+          kind: 'linkedin',
+          url: 'https://www.linkedin.com/in/ana-souza',
+          title: 'Ana Souza',
+          snippet: 'x',
+        },
       ];
       const company = { cnpj: '11222333000181', name: 'Açaí da Fila' };
       const leadId = await oldFormatLead({

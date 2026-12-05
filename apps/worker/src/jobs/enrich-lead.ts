@@ -13,8 +13,14 @@ import {
   type LeadWhatsappProfile,
 } from '@wings/shared';
 import { z } from 'zod';
-import { formatCnpj, reserveSpend, writeLedger, type CnpjRecord, type SearchResult } from '../lib/enrichment.js';
-import { researchInputOf } from '../lib/lead-research.js';
+import {
+  formatCnpj,
+  reserveSpend,
+  writeLedger,
+  type CnpjRecord,
+  type SearchResult,
+} from '../lib/enrichment.js';
+import { partnerNamesOf, researchInputOf, withoutPartnerValues } from '../lib/lead-research.js';
 import type { Job } from '../queue.js';
 import type { JobContext, JobHandler } from './types.js';
 
@@ -55,7 +61,9 @@ const plain = (text: string) =>
 
 /** The lead's first and last name tokens both appear (a QSA lists full names). */
 export function nameMatches(leadName: string, candidate: string): boolean {
-  const tokens = plain(leadName).split(' ').filter((token) => token.length >= 2);
+  const tokens = plain(leadName)
+    .split(' ')
+    .filter((token) => token.length >= 2);
   if (tokens.length === 0) return false;
   const haystack = ` ${plain(candidate)} `;
   if (tokens.length === 1) return haystack.includes(` ${tokens[0]} `);
@@ -85,7 +93,11 @@ function linkKindOf(url: string): FoundLink['kind'] | null {
   const host = parsed.hostname.replace(/^www\./, '');
   const path = parsed.pathname;
   if (host.endsWith('linkedin.com') && /^\/in\/[^/]+/.test(path)) return 'linkedin';
-  if (host === 'instagram.com' && /^\/[^/]+\/?$/.test(path) && !/^\/(p|reel|explore|accounts)\//.test(path)) {
+  if (
+    host === 'instagram.com' &&
+    /^\/[^/]+\/?$/.test(path) &&
+    !/^\/(p|reel|explore|accounts)\//.test(path)
+  ) {
     return 'instagram';
   }
   return null;
@@ -99,7 +111,12 @@ export function profileLinksOf(leadName: string, results: SearchResult[]): Found
     if (!kind) continue;
     if (!nameMatches(leadName, `${result.title} ${result.snippet}`)) continue;
     if (links.some((link) => link.kind === kind)) continue;
-    links.push({ kind, url: result.url, title: result.title, snippet: result.snippet.slice(0, 300) });
+    links.push({
+      kind,
+      url: result.url,
+      title: result.title,
+      snippet: result.snippet.slice(0, 300),
+    });
   }
   return links;
 }
@@ -109,11 +126,14 @@ export function companyOf(
   lead: { name: string | null; emailDomain: string | null },
 ): LeadCompany | null {
   if (record.status && !/ativa/i.test(record.status)) return null;
-  const isPartner = lead.name !== null && record.partners.some((partner) => nameMatches(lead.name as string, partner));
+  const isPartner =
+    lead.name !== null &&
+    record.partners.some((partner) => nameMatches(lead.name as string, partner));
   const domainLabel = lead.emailDomain?.split('.')[0] ?? '';
   const byDomain =
     domainLabel.length >= 4 &&
-    (plain(record.legalName).includes(plain(domainLabel)) || plain(record.tradeName ?? '').includes(plain(domainLabel)));
+    (plain(record.legalName).includes(plain(domainLabel)) ||
+      plain(record.tradeName ?? '').includes(plain(domainLabel)));
   if (!isPartner && !byDomain) return null;
   return {
     cnpj: record.cnpj,
@@ -152,11 +172,14 @@ export const runEnrichLeadJob: JobHandler = async (job: Job, ctx: JobContext) =>
   const lead = found.rows[0];
   if (!lead) throw new Error('lead not found');
 
-  await db.query(`update leads set enrichment_state = 'running', updated_at = now() where id = $1`, [leadId]);
-  await db.query(`insert into lead_events (lead_id, kind, detail) values ($1, 'research.started', $2)`, [
-    leadId,
-    JSON.stringify({ jobId: job.id }),
-  ]);
+  await db.query(
+    `update leads set enrichment_state = 'running', updated_at = now() where id = $1`,
+    [leadId],
+  );
+  await db.query(
+    `insert into lead_events (lead_id, kind, detail) values ($1, 'research.started', $2)`,
+    [leadId, JSON.stringify({ jobId: job.id })],
+  );
 
   const steps: EnrichLeadOutput['steps'] = {};
   let costUsdMicro = 0;
@@ -168,7 +191,8 @@ export const runEnrichLeadJob: JobHandler = async (job: Job, ctx: JobContext) =>
   const previous = webResearchOf(lead.enrichment_facts);
   const finished = previous?.status === 'done' && previous.sources.length > 0 ? previous : null;
   const legacy = isLegacyWebResearch(finished);
-  const redoing = legacy && Boolean(enrichment.research) && !arrivedBefore(lead, enrichment.researchSince);
+  const redoing =
+    legacy && Boolean(enrichment.research) && !arrivedBefore(lead, enrichment.researchSince);
   const search = redoing ? null : enrichment.search;
 
   try {
@@ -184,13 +208,23 @@ export const runEnrichLeadJob: JobHandler = async (job: Job, ctx: JobContext) =>
 
     // --- WhatsApp profile (free) ---------------------------------------------------------
     if (lead.whatsapp_profile_name || lead.whatsapp_photo_url) {
-      facts.whatsapp = { profileName: lead.whatsapp_profile_name, photoUrl: lead.whatsapp_photo_url };
+      facts.whatsapp = {
+        profileName: lead.whatsapp_profile_name,
+        photoUrl: lead.whatsapp_photo_url,
+      };
       steps.zapi_profile = 'skipped';
     } else if (lead.phone && enrichment.zapi) {
       try {
         const profile: LeadWhatsappProfile = await enrichment.zapi.profileOf(lead.phone);
         facts.whatsapp = profile;
-        await writeLedger(db, { leadId, jobId: job.id, step: 'zapi_profile', status: 'done', usdMicro: 0, detail: { hasName: profile.profileName !== null, hasPhoto: profile.photoUrl !== null } });
+        await writeLedger(db, {
+          leadId,
+          jobId: job.id,
+          step: 'zapi_profile',
+          status: 'done',
+          usdMicro: 0,
+          detail: { hasName: profile.profileName !== null, hasPhoto: profile.photoUrl !== null },
+        });
         steps.zapi_profile = 'done';
         if (profile.profileName || profile.photoUrl) {
           await db.query(
@@ -199,7 +233,14 @@ export const runEnrichLeadJob: JobHandler = async (job: Job, ctx: JobContext) =>
           );
         }
       } catch (error) {
-        await writeLedger(db, { leadId, jobId: job.id, step: 'zapi_profile', status: 'failed', usdMicro: 0, detail: { reason: messageOf(error) } });
+        await writeLedger(db, {
+          leadId,
+          jobId: job.id,
+          step: 'zapi_profile',
+          status: 'failed',
+          usdMicro: 0,
+          detail: { reason: messageOf(error) },
+        });
         steps.zapi_profile = 'failed';
       }
     } else {
@@ -228,12 +269,26 @@ export const runEnrichLeadJob: JobHandler = async (job: Job, ctx: JobContext) =>
       facts.searches += 1;
       try {
         const results = await search.search(query);
-        await writeLedger(db, { leadId, jobId: job.id, step: 'web_search', status: 'done', usdMicro: 0, detail: { purpose, results: results.length } });
+        await writeLedger(db, {
+          leadId,
+          jobId: job.id,
+          step: 'web_search',
+          status: 'done',
+          usdMicro: 0,
+          detail: { purpose, results: results.length },
+        });
         for (const result of results) snippets.push(`${result.title} ${result.snippet}`);
         return results;
       } catch (error) {
         // The row that reserved the cost stays: the call was made, whatever it answered.
-        await writeLedger(db, { leadId, jobId: job.id, step: 'web_search', status: 'failed', usdMicro: 0, detail: { purpose, reason: messageOf(error) } });
+        await writeLedger(db, {
+          leadId,
+          jobId: job.id,
+          step: 'web_search',
+          status: 'failed',
+          usdMicro: 0,
+          detail: { purpose, reason: messageOf(error) },
+        });
         return null;
       }
     }
@@ -245,7 +300,12 @@ export const runEnrichLeadJob: JobHandler = async (job: Job, ctx: JobContext) =>
       if (first) facts.links.push(...profileLinksOf(name, first));
       if (steps.web_search !== 'refused') {
         const second = await paidSearch(`"${name}" ${city} instagram`.trim(), 'instagram');
-        if (second) facts.links.push(...profileLinksOf(name, second).filter((l) => !facts.links.some((k) => k.kind === l.kind)));
+        if (second)
+          facts.links.push(
+            ...profileLinksOf(name, second).filter(
+              (l) => !facts.links.some((k) => k.kind === l.kind),
+            ),
+          );
       }
       if (steps.web_search !== 'refused') steps.web_search = 'done';
     } else {
@@ -253,8 +313,16 @@ export const runEnrichLeadJob: JobHandler = async (job: Job, ctx: JobContext) =>
     }
 
     // --- CNPJ (search paid when there is a clue; BrasilAPI free) -------------------------
+    // The QSA's partner names feed the research scrub below: a page that names a partner
+    // must not put the name on the lead (LGPD).
+    const partnerNames: string[] = [];
     let candidates = cnpjCandidatesOf(snippets);
-    if (candidates.length === 0 && facts.emailDomain?.kind === 'corporate' && search && steps.web_search !== 'refused') {
+    if (
+      candidates.length === 0 &&
+      facts.emailDomain?.kind === 'corporate' &&
+      search &&
+      steps.web_search !== 'refused'
+    ) {
       const byDomain = await paidSearch(`"${facts.emailDomain.domain}" cnpj`, 'cnpj');
       if (byDomain) candidates = cnpjCandidatesOf(byDomain.map((r) => `${r.title} ${r.snippet}`));
     }
@@ -264,15 +332,32 @@ export const runEnrichLeadJob: JobHandler = async (job: Job, ctx: JobContext) =>
       for (const digits of candidates.slice(0, 2)) {
         try {
           const record = await enrichment.cnpj.lookup(digits);
-          const company = record ? companyOf(record, { name: lead.name, emailDomain: facts.emailDomain?.domain ?? null }) : null;
-          await writeLedger(db, { leadId, jobId: job.id, step: 'brasilapi_cnpj', status: 'done', usdMicro: 0, detail: { found: record !== null, kept: company !== null } });
+          const company = record
+            ? companyOf(record, { name: lead.name, emailDomain: facts.emailDomain?.domain ?? null })
+            : null;
+          if (record) partnerNames.push(...partnerNamesOf(record.partners));
+          await writeLedger(db, {
+            leadId,
+            jobId: job.id,
+            step: 'brasilapi_cnpj',
+            status: 'done',
+            usdMicro: 0,
+            detail: { found: record !== null, kept: company !== null },
+          });
           steps.brasilapi_cnpj = 'done';
           if (company) {
             facts.company = company;
             break;
           }
         } catch (error) {
-          await writeLedger(db, { leadId, jobId: job.id, step: 'brasilapi_cnpj', status: 'failed', usdMicro: 0, detail: { reason: messageOf(error) } });
+          await writeLedger(db, {
+            leadId,
+            jobId: job.id,
+            step: 'brasilapi_cnpj',
+            status: 'failed',
+            usdMicro: 0,
+            detail: { reason: messageOf(error) },
+          });
           steps.brasilapi_cnpj = 'failed';
         }
       }
@@ -289,7 +374,14 @@ export const runEnrichLeadJob: JobHandler = async (job: Job, ctx: JobContext) =>
     if (finished && !redoing) {
       facts.webResearch = finished;
       if (enrichment.research) {
-        await writeLedger(db, { leadId, jobId: job.id, step: 'ai_research', status: 'skipped', usdMicro: 0, detail: { reason: legacy ? 'legacy_before_cutoff' : 'already_done' } });
+        await writeLedger(db, {
+          leadId,
+          jobId: job.id,
+          step: 'ai_research',
+          status: 'skipped',
+          usdMicro: 0,
+          detail: { reason: legacy ? 'legacy_before_cutoff' : 'already_done' },
+        });
         steps.web_research = 'skipped';
       }
     } else if (enrichment.research && arrivedBefore(lead, enrichment.researchSince)) {
@@ -299,7 +391,14 @@ export const runEnrichLeadJob: JobHandler = async (job: Job, ctx: JobContext) =>
         now.toISOString(),
         `Lead anterior a ${dayOf(enrichment.researchSince as Date)}: a pesquisa só roda para leads que chegaram a partir dessa data`,
       );
-      await writeLedger(db, { leadId, jobId: job.id, step: 'ai_research', status: 'skipped', usdMicro: 0, detail: { reason: 'before_cutoff' } });
+      await writeLedger(db, {
+        leadId,
+        jobId: job.id,
+        step: 'ai_research',
+        status: 'skipped',
+        usdMicro: 0,
+        detail: { reason: 'before_cutoff' },
+      });
       steps.web_research = 'skipped';
     } else if (enrichment.research) {
       const research = enrichment.research;
@@ -311,13 +410,35 @@ export const runEnrichLeadJob: JobHandler = async (job: Job, ctx: JobContext) =>
       } catch (error) {
         // Not being able to read or clean the company fields is this step's failure, not the job's.
         prepared = false;
-        await writeLedger(db, { leadId, jobId: job.id, step: 'ai_research', status: 'failed', usdMicro: 0, detail: { reason: messageOf(error) } });
-        facts.webResearch = noResearch('failed', at, 'Não foi possível preparar a pesquisa; nada foi enviado');
+        await writeLedger(db, {
+          leadId,
+          jobId: job.id,
+          step: 'ai_research',
+          status: 'failed',
+          usdMicro: 0,
+          detail: { reason: messageOf(error) },
+        });
+        facts.webResearch = noResearch(
+          'failed',
+          at,
+          'Não foi possível preparar a pesquisa; nada foi enviado',
+        );
         steps.web_research = 'failed';
       }
       if (prepared && !input) {
-        facts.webResearch = noResearch('skipped', at, 'O formulário não trouxe dado da empresa (nome, site, Instagram ou e-mail corporativo)');
-        await writeLedger(db, { leadId, jobId: job.id, step: 'ai_research', status: 'skipped', usdMicro: 0, detail: { reason: 'no_company_data' } });
+        facts.webResearch = noResearch(
+          'skipped',
+          at,
+          'O formulário não trouxe dado da empresa (nome, site, Instagram ou e-mail corporativo)',
+        );
+        await writeLedger(db, {
+          leadId,
+          jobId: job.id,
+          step: 'ai_research',
+          status: 'skipped',
+          usdMicro: 0,
+          detail: { reason: 'no_company_data' },
+        });
         steps.web_research = 'skipped';
       } else if (prepared && input) {
         const reserved = await reserveSpend(db, {
@@ -330,11 +451,16 @@ export const runEnrichLeadJob: JobHandler = async (job: Job, ctx: JobContext) =>
           detail: { provider: research.name, ...(redoing ? { redo: 'legacy_format' } : {}) },
         });
         if (!reserved) {
-          facts.webResearch = noResearch('refused', at, 'O teto diário da pesquisa foi atingido; nenhuma chamada foi feita');
+          facts.webResearch = noResearch(
+            'refused',
+            at,
+            'O teto diário da pesquisa foi atingido; nenhuma chamada foi feita',
+          );
           steps.web_research = 'refused';
         } else {
           costUsdMicro += research.reserveUsdMicro;
           try {
+            // The QSA's partners are known by now: the values are scrubbed below, before the lead keeps them.
             const finding = await research.research(input);
             // The reserving row stays; a second row settles it to what the call really cost
             // (above the reservation or below it), so the ceiling follows the real spend.
@@ -352,15 +478,36 @@ export const runEnrichLeadJob: JobHandler = async (job: Job, ctx: JobContext) =>
                 answered: finding.fields.filter((field) => field.value !== null).length,
               },
             });
-            facts.webResearch = { status: 'done', at, reason: null, fields: finding.fields, sources: finding.sources, model: finding.model };
+            facts.webResearch = {
+              status: 'done',
+              at,
+              reason: null,
+              fields: finding.fields,
+              sources: finding.sources,
+              model: finding.model,
+            };
             // A redo that brought no page would replace values that have pages with "nada foi guardado": the old one stays.
             steps.web_research = redoing && finding.sources.length === 0 ? 'skipped' : 'done';
           } catch (error) {
             // The call was made, whatever it answered: the reserving row stays.
             const reason = messageOf(error);
-            await writeLedger(db, { leadId, jobId: job.id, step: 'ai_research', status: 'failed', usdMicro: 0, detail: { reason } });
+            await writeLedger(db, {
+              leadId,
+              jobId: job.id,
+              step: 'ai_research',
+              status: 'failed',
+              usdMicro: 0,
+              detail: { reason },
+            });
             // Also in the worker's log (status and lead id only), so a refused key shows without reading the ledger.
-            console.warn(JSON.stringify({ worker: 'enrich_lead', msg: 'lead research failed', leadId, reason }));
+            console.warn(
+              JSON.stringify({
+                worker: 'enrich_lead',
+                msg: 'lead research failed',
+                leadId,
+                reason,
+              }),
+            );
             facts.webResearch = noResearch('failed', at, researchFailureReasonOf(reason));
             steps.web_research = 'failed';
           }
@@ -372,10 +519,22 @@ export const runEnrichLeadJob: JobHandler = async (job: Job, ctx: JobContext) =>
     }
     // A redo that did not produce a new result leaves the old one, never a refusal or a failure in its place.
     if (redoing && finished && steps.web_research !== 'done') facts.webResearch = finished;
+    // LGPD: a page may show a partner's name, but no value of the research ends on the lead with it.
+    if (facts.webResearch?.status === 'done') {
+      facts.webResearch = {
+        ...facts.webResearch,
+        fields: withoutPartnerValues(facts.webResearch.fields, partnerNames),
+      };
+    }
 
     // --- score and summary -------------------------------------------------------------
-    const area = await db.query<{ expansion_area: unknown }>(`select expansion_area from clients where id = $1`, [lead.client_id]);
-    const expansionArea = Array.isArray(area.rows[0]?.expansion_area) ? (area.rows[0]?.expansion_area as ExpansionEntry[]) : [];
+    const area = await db.query<{ expansion_area: unknown }>(
+      `select expansion_area from clients where id = $1`,
+      [lead.client_id],
+    );
+    const expansionArea = Array.isArray(area.rows[0]?.expansion_area)
+      ? (area.rows[0]?.expansion_area as ExpansionEntry[])
+      : [];
     const score = franchiseeScoreOf(facts, expansionArea);
     const summary = enrichmentSummaryOf({ name: lead.name }, facts, score);
 
@@ -384,7 +543,14 @@ export const runEnrichLeadJob: JobHandler = async (job: Job, ctx: JobContext) =>
          set enrichment_state = 'done', enrichment_summary = $2, enrichment_score = $3, enrichment_criteria = $4,
              enrichment_links = $5, enrichment_facts = $6, enrichment_error = null, enriched_at = now(), updated_at = now()
        where id = $1`,
-      [leadId, summary, score.score, JSON.stringify(score.criteria), JSON.stringify(facts.links), JSON.stringify(facts)],
+      [
+        leadId,
+        summary,
+        score.score,
+        JSON.stringify(score.criteria),
+        JSON.stringify(facts.links),
+        JSON.stringify(facts),
+      ],
     );
     const output: EnrichLeadOutput = {
       leadId,
@@ -395,10 +561,10 @@ export const runEnrichLeadJob: JobHandler = async (job: Job, ctx: JobContext) =>
       costUsdMicro,
       steps,
     };
-    await db.query(`insert into lead_events (lead_id, kind, detail) values ($1, 'research.done', $2)`, [
-      leadId,
-      JSON.stringify({ jobId: job.id, ...output, leadId: undefined }),
-    ]);
+    await db.query(
+      `insert into lead_events (lead_id, kind, detail) values ($1, 'research.done', $2)`,
+      [leadId, JSON.stringify({ jobId: job.id, ...output, leadId: undefined })],
+    );
     return output;
   } catch (error) {
     const reason = messageOf(error);
@@ -406,10 +572,10 @@ export const runEnrichLeadJob: JobHandler = async (job: Job, ctx: JobContext) =>
       `update leads set enrichment_state = 'failed', enrichment_error = $2, enriched_at = now(), updated_at = now() where id = $1`,
       [leadId, reason],
     );
-    await db.query(`insert into lead_events (lead_id, kind, detail) values ($1, 'research.failed', $2)`, [
-      leadId,
-      JSON.stringify({ jobId: job.id, reason, steps, costUsdMicro }),
-    ]);
+    await db.query(
+      `insert into lead_events (lead_id, kind, detail) values ($1, 'research.failed', $2)`,
+      [leadId, JSON.stringify({ jobId: job.id, reason, steps, costUsdMicro })],
+    );
     throw error;
   }
 };
@@ -420,7 +586,10 @@ export const runEnrichLeadJob: JobHandler = async (job: Job, ctx: JobContext) =>
  * here and when it first arrived (a lead imported today from an old RD deal is old). No
  * cut-off configured: nothing is before it.
  */
-export function arrivedBefore(lead: Pick<LeadRow, 'created_at' | 'entered_at'>, since: Date | null | undefined): boolean {
+export function arrivedBefore(
+  lead: Pick<LeadRow, 'created_at' | 'entered_at'>,
+  since: Date | null | undefined,
+): boolean {
   if (!since) return false;
   const created = new Date(lead.created_at).getTime();
   const entered = lead.entered_at ? new Date(lead.entered_at).getTime() : created;
@@ -429,7 +598,12 @@ export function arrivedBefore(lead: Pick<LeadRow, 'created_at' | 'entered_at'>, 
 
 /** dd/mm/aaaa of a date in São Paulo. */
 const dayOf = (date: Date) =>
-  new Intl.DateTimeFormat('pt-BR', { timeZone: 'America/Sao_Paulo', day: '2-digit', month: '2-digit', year: 'numeric' }).format(date);
+  new Intl.DateTimeFormat('pt-BR', {
+    timeZone: 'America/Sao_Paulo',
+    day: '2-digit',
+    month: '2-digit',
+    year: 'numeric',
+  }).format(date);
 
 /** The company's own fields; never the CNPJ, which is not sent to the research. */
 async function companyFieldsOf(db: JobContext['db'], leadId: string) {
@@ -460,7 +634,11 @@ function webResearchOf(facts: unknown): LeadWebResearch | null {
   };
 }
 
-const noResearch = (status: LeadWebResearch['status'], at: string, reason: string): LeadWebResearch => ({
+const noResearch = (
+  status: LeadWebResearch['status'],
+  at: string,
+  reason: string,
+): LeadWebResearch => ({
   status,
   at,
   reason,
