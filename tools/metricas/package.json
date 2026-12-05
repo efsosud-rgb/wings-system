@@ -1,0 +1,16 @@
+{
+  "name": "@wings/metricas",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Weekly development numbers for Eric's Friday report (read-only).",
+  "engines": {
+    "node": ">=24"
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.build.json",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run --config ../../vitest.config.ts",
+    "relatorio": "node dist/cli.js"
+  }
+}
