@@ -1,6 +1,7 @@
 packages:
   - 'apps/*'
   - 'packages/*'
+  - 'tools/*'
 allowBuilds:
   # Its postinstall only prints an attribution notice; the landing page takes one webfont file.
   '@fortawesome/fontawesome-free': false
