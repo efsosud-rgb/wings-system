@@ -379,7 +379,7 @@ export function renderReport(input: ReportInput): string {
     lines.push('Nenhuma lição datada dentro da semana.');
   } else {
     for (const lesson of input.lessons) {
-      lines.push(`- ${lesson.heading} (${lesson.source})`);
+      lines.push(`- ${cell(lesson.heading)} (${lesson.source})`);
     }
   }
   lines.push('');
@@ -441,8 +441,13 @@ function shortDate(instant: number): string {
 }
 
 /** Table cells: no pipes, no newlines. */
+/** Digits of 10 or more in free text (a test's evidence, a lesson) are cut: they read as an id. */
+const LONG_DIGITS = /\d{10,}/g;
+
+/** Table cells: no pipes, no newlines, and no bare number long enough to look like a person's. */
 function cell(text: string): string {
-  return text.replace(/\|/g, '/').replace(/\s+/g, ' ').trim() || SEPARATE;
+  const flat = text.replace(/\|/g, '/').replace(/\s+/g, ' ').trim();
+  return flat.replace(LONG_DIGITS, (run) => `${run.slice(0, 6)}…`) || SEPARATE;
 }
 
 const PERSONAL_DATA: { name: string; pattern: RegExp }[] = [

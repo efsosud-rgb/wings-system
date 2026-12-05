@@ -361,6 +361,22 @@ describe('the markdown', () => {
     expect(() => assertNoPersonalData('contato 11987654321')).toThrow(/dado pessoal/);
   });
 
+  it('cuts a long number in a test’s evidence instead of refusing the whole report', () => {
+    const failure: CiFailure = {
+      runId: 1,
+      branch: 'agente/d-t1-20261201-0000',
+      headSha: 'abcdef1234567890',
+      createdAt: WEEK.start,
+      steps: [],
+      kind: 'real',
+      evidence:
+        "asserção falhou: expected [ '120210000000007' ] to deeply equal [ '120210000000005' ]",
+    };
+    const report = renderReport(input({ ciFailures: [failure] }));
+    expect(report).toContain('120210…');
+    expect(report).not.toContain('120210000000007');
+  });
+
   it('has every promised section and no pipe inside a title', () => {
     const pr = {
       ...mergedPr(1, 'agente/d-t1-20261201-0000', '2026-12-02T00:00:00Z'),
