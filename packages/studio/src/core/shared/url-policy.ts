@@ -92,3 +92,20 @@ export function checkUrlAllowed(raw: string, purpose: UrlPurpose = "media"): Url
 export function isUrlAllowed(raw: string, purpose: UrlPurpose = "media"): boolean {
 	return checkUrlAllowed(raw, purpose).allowed;
 }
+
+/**
+ * An address safe to put in a message, a log or a report (139-A04, 156-A02):
+ * host and file name only. A cloud file is served over a pre-signed link, so
+ * the query string is a token; userinfo, the port and the path around the file
+ * name never leave the editor either.
+ */
+export function redactUrl(raw: string): string {
+	let url: URL;
+	try {
+		url = new URL(raw.trim());
+	} catch {
+		return "(endereço inválido)";
+	}
+	const filename = url.pathname.split("/").filter(Boolean).pop();
+	return filename ? `${url.hostname}/${filename}` : url.hostname;
+}

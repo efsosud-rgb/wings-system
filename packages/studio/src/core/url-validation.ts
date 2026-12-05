@@ -1,3 +1,4 @@
+import { redactUrl } from "@core/shared/url-policy";
 import type { Clip, Track } from "@schemas";
 
 /**
@@ -11,7 +12,9 @@ export class InvalidAssetUrlError extends Error {
 	readonly reason: string;
 
 	constructor(url: string, status: number | undefined, reason: string) {
-		super(`Asset URL ${url} failed validation: ${reason}`);
+		// The address may be a pre-signed link; the message shows host and file
+		// name only (156-A02). The full value stays on `.url` for the caller.
+		super(`Asset URL ${redactUrl(url)} failed validation: ${reason}`);
 		this.name = "InvalidAssetUrlError";
 		this.url = url;
 		this.status = status;
