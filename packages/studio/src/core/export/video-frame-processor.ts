@@ -1,3 +1,4 @@
+import { redactUrl } from "@core/shared/url-policy";
 import { Input, UrlSource, MP4, WEBM, CanvasSink, type InputVideoTrack } from "mediabunny";
 import * as pixi from "pixi.js";
 
@@ -53,7 +54,7 @@ export class VideoFrameProcessor {
 					const track = await input.getPrimaryVideoTrack();
 					if (track) {
 						if (!(await track.canDecode())) {
-							throw new BrowserCompatibilityError(`Cannot decode video source: ${src}`, ["VideoDecoder"]);
+							throw new BrowserCompatibilityError(`Cannot decode video source: ${redactUrl(src)}`, ["VideoDecoder"]);
 						}
 						this.decoders.set(player, {
 							input,
