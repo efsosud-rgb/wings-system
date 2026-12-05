@@ -1,5 +1,10 @@
-import { describe, expect, it } from 'vitest';
-import { centsFromMicros, createGoogleClient, GoogleAdsReadClient } from './google-client.js';
+import { describe, expect, it, vi } from 'vitest';
+import {
+  centsFromMicros,
+  createGoogleClient,
+  GoogleAdsReadClient,
+  SEARCH_MAX_PAGES,
+} from './google-client.js';
 
 /**
  * The header test here is the point of this file.
@@ -227,5 +232,65 @@ describe('micros', () => {
 
   it('refuses nonsense rather than silently producing NaN', () => {
     expect(() => centsFromMicros('not-a-number')).toThrow(/non-numeric/);
+  });
+});
+
+describe('following the search pages', () => {
+  it('sends the pageToken back and joins every page, in order', async () => {
+    const { impl, calls } = fakeFetch([
+      TOKEN_RESPONSE,
+      { status: 200, body: { results: [{ id: 'a' }], nextPageToken: 'p2' } },
+      { status: 200, body: { results: [{ id: 'b' }], nextPageToken: 'p3' } },
+      { status: 200, body: { results: [{ id: 'c' }] } },
+    ]);
+    const client = new GoogleAdsReadClient({ credentials: CREDENTIALS, fetchImpl: impl });
+
+    await expect(
+      client.search<{ id: string }>('SELECT campaign.id FROM campaign'),
+    ).resolves.toEqual([{ id: 'a' }, { id: 'b' }, { id: 'c' }]);
+    const searches = calls.filter((call) => call.url.includes('googleAds:search'));
+    expect(searches).toHaveLength(3);
+    expect(searches.map((call) => JSON.parse(call.body ?? '{}').pageToken)).toEqual([
+      undefined,
+      'p2',
+      'p3',
+    ]);
+    // Every page repeats the same query.
+    for (const call of searches) {
+      expect(JSON.parse(call.body ?? '{}').query).toBe('SELECT campaign.id FROM campaign');
+    }
+  });
+
+  it('stops at the page ceiling instead of reading forever', async () => {
+    // Every answer moves on: without the ceiling this never returns.
+    const impl = ((url: unknown) => {
+      if (String(url).includes('oauth2')) {
+        return Promise.resolve(
+          new Response(JSON.stringify({ access_token: 'a', expires_in: 3600 }), { status: 200 }),
+        );
+      }
+      return Promise.resolve(
+        new Response(JSON.stringify({ results: [{ id: 'x' }], nextPageToken: 'again' }), {
+          status: 200,
+        }),
+      );
+    }) as typeof fetch;
+    const warn = vi.fn();
+    const spy = vi.spyOn(console, 'warn').mockImplementation(warn);
+    const client = new GoogleAdsReadClient({ credentials: CREDENTIALS, fetchImpl: impl });
+    const rows = await client.search('SELECT 1 FROM campaign');
+    spy.mockRestore();
+    expect(rows).toHaveLength(SEARCH_MAX_PAGES);
+    expect(warn).toHaveBeenCalledWith(expect.stringContaining(`${SEARCH_MAX_PAGES} pages`));
+  });
+
+  it('surfaces an error on a later page instead of returning what it had', async () => {
+    const { impl } = fakeFetch([
+      TOKEN_RESPONSE,
+      { status: 200, body: { results: [{ id: 'a' }], nextPageToken: 'p2' } },
+      { status: 403, body: { error: { message: 'denied on page two' } } },
+    ]);
+    const client = new GoogleAdsReadClient({ credentials: CREDENTIALS, fetchImpl: impl });
+    await expect(client.search('SELECT 1 FROM campaign')).rejects.toThrow(/denied on page two/);
   });
 });

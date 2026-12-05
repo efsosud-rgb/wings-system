@@ -33,6 +33,9 @@ import type { Cents } from './money.js';
  */
 export const GOOGLE_ADS_API_VERSION = 'v26';
 
+/** Google answers one page per search; this bounds how many pages one query reads. */
+export const SEARCH_MAX_PAGES = 50;
+
 export interface GoogleAdsCredentials {
   clientId: string;
   clientSecret: string;
@@ -128,26 +131,40 @@ export class GoogleAdsReadClient {
 
   async search<T>(query: string): Promise<T[]> {
     const { customerId } = this.options.credentials;
-    const response = await this.fetchImpl(
-      `https://googleads.googleapis.com/${GOOGLE_ADS_API_VERSION}/customers/${customerId}/googleAds:search`,
-      {
-        method: 'POST',
-        headers: await this.requestHeaders(),
-        // No pageSize: the API rejects it outright ("PAGE_SIZE_NOT_SUPPORTED", still on v26).
-        body: JSON.stringify({ query }),
-      },
-    );
+    const rows: T[] = [];
+    // A search answers at most a page; `nextPageToken` names the next one. No
+    // pageSize: the API rejects it outright ("PAGE_SIZE_NOT_SUPPORTED", still on v26).
+    let pageToken: string | undefined;
+    for (let page = 0; page < SEARCH_MAX_PAGES; page += 1) {
+      const response = await this.fetchImpl(
+        `https://googleads.googleapis.com/${GOOGLE_ADS_API_VERSION}/customers/${customerId}/googleAds:search`,
+        {
+          method: 'POST',
+          headers: await this.requestHeaders(),
+          body: JSON.stringify({ query, ...(pageToken ? { pageToken } : {}) }),
+        },
+      );
 
-    const body = (await response.json()) as {
-      results?: T[];
-      error?: { message?: string; details?: { errors?: { message?: string }[] }[] };
-    };
+      const body = (await response.json()) as {
+        results?: T[];
+        nextPageToken?: string;
+        error?: { message?: string; details?: { errors?: { message?: string }[] }[] };
+      };
 
-    if (!response.ok) {
-      const detail = body.error?.details?.[0]?.errors?.[0]?.message ?? body.error?.message;
-      throw new Error(`google: search failed (${response.status}): ${detail ?? 'unknown'}`);
+      if (!response.ok) {
+        const detail = body.error?.details?.[0]?.errors?.[0]?.message ?? body.error?.message;
+        throw new Error(`google: search failed (${response.status}): ${detail ?? 'unknown'}`);
+      }
+      rows.push(...(body.results ?? []));
+      if (!body.nextPageToken) return rows;
+      pageToken = body.nextPageToken;
     }
-    return body.results ?? [];
+    // An account too big for the ceiling read what it got; saying so is better
+    // than a quietly short figure.
+    console.warn(
+      `google: search stopped at ${SEARCH_MAX_PAGES} pages (${rows.length} rows); the answer may be incomplete`,
+    );
+    return rows;
   }
 
   /**
