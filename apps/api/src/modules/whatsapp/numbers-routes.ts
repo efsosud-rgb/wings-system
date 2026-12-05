@@ -40,6 +40,7 @@ const STATUS: Record<ConnectErrorCode, number> = {
   official_number: 409,
   phone_taken: 409,
   phone_locked: 409,
+  owner_locked: 409,
   number_mismatch: 409,
   number_in_use: 409,
   not_registered: 404,
@@ -63,6 +64,8 @@ const MESSAGES: Record<ConnectErrorCode, string> = {
   phone_taken: 'Este número já está cadastrado. Nada foi salvo: procure-o na lista.',
   phone_locked:
     'O número conectado é o que a Meta mostrou: para outro número, cadastre um novo. Nada foi salvo.',
+  owner_locked:
+    'O número conectado é o do celular do dono atual: para trocar o dono, desconecte primeiro. Nada foi salvo.',
   number_mismatch:
     'Na janela da Meta foi escolhido outro número, não o deste cadastro. Nada foi salvo: conecte de novo escolhendo o número certo.',
   number_in_use:

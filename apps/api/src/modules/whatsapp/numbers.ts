@@ -113,6 +113,7 @@ export type ConnectErrorCode =
   | 'official_number'
   | 'phone_taken'
   | 'phone_locked'
+  | 'owner_locked'
   | 'number_mismatch'
   | 'number_in_use'
   | 'not_registered'
@@ -252,7 +253,12 @@ export async function updateNumber(
     if (row.status !== 'registered') throw new ConnectError('phone_locked');
     if (sameBrazilianPhone(input.phone, official.phone)) throw new ConnectError('official_number');
   }
-  if (input.ownerEmployeeId !== undefined) await activeOwner(db, input.ownerEmployeeId);
+  if (input.ownerEmployeeId !== undefined) {
+    // The number connected in the owner's phone belongs to that owner until it is disconnected.
+    if (input.ownerEmployeeId !== row.ownerEmployeeId && row.status === 'connected')
+      throw new ConnectError('owner_locked');
+    await activeOwner(db, input.ownerEmployeeId);
+  }
   try {
     await db
       .update(waNumbers)
