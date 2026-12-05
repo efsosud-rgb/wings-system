@@ -325,6 +325,8 @@ describe('errors before and after production', () => {
       input({ sources: { executions: 'x', incidents: 'ok', ci: 'HTTP 403: rate limit' } }),
     );
     expect(report).toContain('| Rodadas de CI | — (HTTP 403: rate limit) |');
+    expect(report).toContain('Rodadas na semana: — (HTTP 403: rate limit).');
+    expect(report).not.toContain('Nenhuma rodada falhou na semana.');
   });
 
   it('keeps only the runs of the week', () => {

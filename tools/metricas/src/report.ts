@@ -317,10 +317,20 @@ export function renderReport(input: ReportInput): string {
 
   lines.push('## CI');
   lines.push('');
-  lines.push(`Rodadas na semana: ${counts.ciRuns}.`);
+  // Without the run list there is no count: "0 rodadas" and "nenhuma falhou" would both be claims.
+  const reads = input.sources.ci === 'ok';
+  lines.push(
+    reads
+      ? `Rodadas na semana: ${counts.ciRuns}.`
+      : `Rodadas na semana: ${SEPARATE} (${input.sources.ci}).`,
+  );
   lines.push('');
   const failures = input.ciFailures;
-  if (failures.length === 0) {
+  if (!reads) {
+    lines.push(
+      `Sem a lista de rodadas não dá para separar erro real de teste instável; nada foi conferido.`,
+    );
+  } else if (failures.length === 0) {
     lines.push('Nenhuma rodada falhou na semana.');
   } else {
     lines.push('| Resultado | Branch | Commit | Quando | Prova |');
