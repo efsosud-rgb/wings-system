@@ -29,8 +29,6 @@ Erros que chegaram à produção e não foram pegos na revisão, no CI nem no st
 | ---- | --------- | ------ | --------- | -------- | -------- |
 `;
 
-export const INCIDENTS_HEADING = '# Incidentes em produção';
-
 export function parseIncidents(markdown: string): Incident[] {
   const incidents: Incident[] = [];
   let inComment = false;

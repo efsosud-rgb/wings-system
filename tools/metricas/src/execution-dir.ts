@@ -9,7 +9,12 @@ import type { ReviewResult } from './review.js';
 export interface Execution {
   /** Folder name, e.g. "d-t116-20261203-0330". */
   id: string;
+  /** meta.json `tarefa` when present: a folder with a date range names no task by itself. */
   task: string;
+  /** The day the folder is named for (YYYY-MM-DD). */
+  date: string;
+  /** meta.json `branch`, when it recorded one. */
+  branch: string | null;
   path: string;
   /** Task start, from meta.json `inicio` (fallback: the date and time in the folder name). */
   startedAt: number | null;
@@ -52,34 +57,21 @@ export function readExecutions(root: string): Execution[] {
     if (!isDirectory(path)) continue;
     const match = DIR_NAME.exec(name);
     if (!match?.groups) continue;
-    const { task, date, time } = match.groups as { task: string; date: string; time: string };
+    const { date, time, task } = match.groups as { task: string; date: string; time: string };
+    const meta = readMeta(join(path, 'meta.json'));
     executions.push({
       id: name,
-      task,
+      task: meta.task ?? task,
+      date: `${date.slice(0, 4)}-${date.slice(4, 6)}-${date.slice(6, 8)}`,
+      branch: meta.branch,
       path,
-      startedAt: startOf(join(path, 'meta.json'), date, time),
+      startedAt: startOf(meta.start, date, time),
       review: lastReview(path),
       prNumber: readPrNumber(join(path, 'PR.txt')),
       stagingAt: stagingInstant(join(path, 'INTEGRACAO.md'), date),
     });
   }
   return executions;
-}
-
-/** The task's last execution inside the window, or the most recent one before it as a fallback. */
-export function lastExecutionBefore(
-  executions: Execution[],
-  task: string,
-  windowStart: number,
-): Execution | null {
-  const mine = executions
-    .filter((execution) => execution.task === task)
-    .sort((a, b) => (a.startedAt ?? 0) - (b.startedAt ?? 0));
-  const inside = mine.filter(
-    (execution) => execution.startedAt != null && execution.startedAt < windowStart,
-  );
-  const last = inside.at(-1) ?? mine.at(-1);
-  return last ?? null;
 }
 
 function isDirectory(path: string): boolean {
@@ -99,15 +91,33 @@ function readText(path: string): string | null {
   }
 }
 
-function startOf(metaPath: string, date: string, time: string): number | null {
+interface Meta {
+  start: string | null;
+  task: string | null;
+  branch: string | null;
+}
+
+/** The fields of meta.json the report uses; a missing or broken file falls back to the folder. */
+function readMeta(metaPath: string): Meta {
   const text = readText(metaPath);
-  if (text) {
-    try {
-      const parsed = Date.parse(String(JSON.parse(text).inicio ?? ''));
-      if (!Number.isNaN(parsed)) return parsed;
-    } catch {
-      // Fall through to the folder name: a broken meta.json must not hide the execution.
-    }
+  if (!text) return { start: null, task: null, branch: null };
+  try {
+    const parsed = JSON.parse(text) as { inicio?: unknown; tarefa?: unknown; branch?: unknown };
+    return {
+      start: parsed.inicio == null ? null : String(parsed.inicio),
+      task: typeof parsed.tarefa === 'string' && parsed.tarefa ? parsed.tarefa : null,
+      branch: typeof parsed.branch === 'string' && parsed.branch ? parsed.branch : null,
+    };
+  } catch {
+    // A broken meta.json must not hide the execution: the folder name still says when it ran.
+    return { start: null, task: null, branch: null };
+  }
+}
+
+function startOf(start: string | null, date: string, time: string): number | null {
+  if (start) {
+    const parsed = Date.parse(start);
+    if (!Number.isNaN(parsed)) return parsed;
   }
   const stamp = `${date.slice(0, 4)}-${date.slice(4, 6)}-${date.slice(6, 8)}T${time.slice(0, 2)}:${time.slice(2)}:00-03:00`;
   const parsed = Date.parse(stamp);

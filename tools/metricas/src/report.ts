@@ -64,7 +64,8 @@ export interface ReportCounts {
   ciReal: number;
   ciFlaky: number;
   ciIndeterminate: number;
-  errorsBeforeProduction: number;
+  /** Null when the CI runs could not be read: the real CI failures are unknown, not zero. */
+  errorsBeforeProduction: number | null;
   /** Null when the incident file has no entry (or could not be read) for the week. */
   productionErrors: number | null;
   lessons: number;
@@ -79,31 +80,63 @@ export function taskOfBranch(branch: string): string | null {
   return task || null;
 }
 
+/**
+ * Executions of the branch the PR came from. meta.json records the branch, so a task whose folder
+ * carries a date range ("arq-20261130-20261201-0000") is found by the branch itself; the task name
+ * is the fallback for an execution whose meta.json does not name its branch.
+ */
+function executionsOfBranch(input: ReportInput, branch: string): Execution[] {
+  const byBranch = input.executions.filter(
+    (execution) => execution.branch === branch || `agente/${execution.id}` === branch,
+  );
+  if (byBranch.length > 0) return byBranch;
+  const task = taskOfBranch(branch);
+  return task ? input.executions.filter((execution) => execution.task === task) : [];
+}
+
 export function prCycles(input: ReportInput): PrCycle[] {
-  return input.mergedPrs.map((pr) => {
-    const task = taskOfBranch(pr.headBranch);
-    const byPr = input.executions.find(
-      (execution) => execution.prNumber === pr.number && execution.stagingAt != null,
-    );
-    const byTask = task
-      ? lastOf(input.executions.filter((execution) => execution.task === task))
-      : null;
-    const taskStart = byTask?.startedAt ?? byPr?.startedAt ?? null;
-    const stagedAt = byPr?.stagingAt ?? byTask?.stagingAt ?? null;
-    const toStaging = taskStart != null && stagedAt != null ? stagedAt - taskStart : null;
-    const prToStaging = stagedAt != null ? stagedAt - pr.createdAt : null;
-    return {
-      number: pr.number,
-      title: pr.title,
-      taskStart,
-      prOpened: pr.createdAt,
-      mergedAt: pr.mergedAt,
-      stagedAt,
-      toStaging,
-      prToStaging,
-      gap: gapReason(task, taskStart, stagedAt),
-    };
-  });
+  return input.mergedPrs
+    .filter((pr) => isInPeriod(pr.mergedAt, input.period))
+    .map((pr) => {
+      const task = taskOfBranch(pr.headBranch);
+      const byPr = input.executions.find(
+        (execution) => execution.prNumber === pr.number && execution.stagingAt != null,
+      );
+      const taskExecutions = executionsOfBranch(input, pr.headBranch);
+      const stagedAt =
+        byPr?.stagingAt ??
+        taskExecutions.find((execution) => execution.stagingAt != null)?.stagingAt ??
+        null;
+      // Only an execution that started before staging measures the wait: the retake that follows a
+      // deploy would put the start after the staging instant and print a negative duration.
+      const beforeStaging = taskExecutions.filter(
+        (execution) =>
+          execution.startedAt != null && (stagedAt == null || execution.startedAt < stagedAt),
+      );
+      const byTask = lastOf(beforeStaging);
+      const prStart =
+        byPr?.startedAt != null && (stagedAt == null || byPr.startedAt < stagedAt)
+          ? byPr.startedAt
+          : null;
+      const taskStart = byTask?.startedAt ?? prStart;
+      const toStaging =
+        taskStart != null && stagedAt != null && stagedAt >= taskStart
+          ? stagedAt - taskStart
+          : null;
+      const prToStaging =
+        stagedAt != null && stagedAt >= pr.createdAt ? stagedAt - pr.createdAt : null;
+      return {
+        number: pr.number,
+        title: pr.title,
+        taskStart,
+        prOpened: pr.createdAt,
+        mergedAt: pr.mergedAt,
+        stagedAt,
+        toStaging,
+        prToStaging,
+        gap: gapReason(task, taskStart, stagedAt),
+      };
+    });
 }
 
 function lastOf(executions: Execution[]): Execution | null {
@@ -122,17 +155,19 @@ function gapReason(
   return null;
 }
 
-/** One row per execution that has a PR and a review: the review on its final commit decides. */
+/** One row per execution that has a review registered: the review on its final commit decides. */
 export function reviewRows(input: ReportInput): ReviewRow[] {
   return input.executions
-    .filter(
-      (execution) =>
-        // An execution started in the week, or whose review was written in it (by the folder's
-        // mtime), so a long task reviewed this week still counts.
+    .filter((execution) => {
+      if (!hasReview(input, execution)) return false;
+      // An execution started in the week, or whose review was written in it, so a long task
+      // reviewed this week still counts. An execution with no review is never a review row.
+      return (
         isInPeriod(execution.startedAt, input.period) ||
         outputOf(input, execution) != null ||
-        isInPeriod(execution.review?.at, input.period),
-    )
+        isInPeriod(execution.review?.at, input.period)
+      );
+    })
     .map((execution) => ({
       executionId: execution.id,
       prNumber: execution.prNumber,
@@ -144,6 +179,17 @@ export function reviewRows(input: ReportInput): ReviewRow[] {
         reviewOf((reviewOfWeek(input, execution) ?? execution.review)?.text ?? ''),
     }))
     .sort((a, b) => a.executionId.localeCompare(b.executionId));
+}
+
+/** Executions that started in the week and were never reviewed: counted apart, not as reviews. */
+export function unreviewedExecutions(input: ReportInput): Execution[] {
+  return input.executions.filter(
+    (execution) => isInPeriod(execution.startedAt, input.period) && !hasReview(input, execution),
+  );
+}
+
+function hasReview(input: ReportInput, execution: Execution): boolean {
+  return execution.review != null || outputOf(input, execution) != null;
 }
 
 /** The newest review of this execution written inside the window (the folder keeps only the last). */
@@ -208,7 +254,9 @@ export function productionIncidents(incidents: Incident[], period: Period): Inci
 export function countsOf(input: ReportInput): ReportCounts {
   const rows = reviewRows(input);
   return {
-    merged: input.mergedPrs.length,
+    // The `gh` search is by whole UTC day, so the instant decides: a merge on the week's edge is
+    // counted here once, never in two weeks.
+    merged: input.mergedPrs.filter((pr) => isInPeriod(pr.mergedAt, input.period)).length,
     approvedFirstTime: countApprovedFirstTime(rows),
     rejected: countRejected(rows),
     ciRuns: input.ciRuns.length,
@@ -218,7 +266,10 @@ export function countsOf(input: ReportInput): ReportCounts {
     ciIndeterminate: input.ciFailures.filter(
       (failure) => failure.kind === 'indeterminado' || failure.kind === 'sem_log',
     ).length,
-    errorsBeforeProduction: countBeforeProduction(rows, input.ciFailures),
+    // Without the CI runs the real failures are unknown: the rejections alone would read as the
+    // whole count and understate it, so the row is "—".
+    errorsBeforeProduction:
+      input.sources.ci === 'ok' ? countBeforeProduction(rows, input.ciFailures) : null,
     productionErrors:
       input.sources.incidents === 'ok'
         ? productionIncidents(input.incidents, input.period).length
@@ -232,6 +283,7 @@ export function renderReport(input: ReportInput): string {
   const counts = countsOf(input);
   const cycles = prCycles(input);
   const rows = reviewRows(input);
+  const unreviewed = unreviewedExecutions(input);
   const production =
     input.sources.incidents === 'ok' ? productionIncidents(input.incidents, period) : null;
   const lines: string[] = [];
@@ -248,7 +300,7 @@ export function renderReport(input: ReportInput): string {
   lines.push('| ---- | -----: |');
   lines.push(`| PRs juntados na semana | ${counts.merged} |`);
   lines.push(
-    `| Aprovados de primeira na revisão independente | ${counts.approvedFirstTime} de ${rows.length} revisões |`,
+    `| Aprovados de primeira na revisão independente | ${rows.length > 0 ? `${counts.approvedFirstTime} de ${rows.length} revisões` : SEPARATE} |`,
   );
   lines.push(`| Reprovados na revisão | ${counts.rejected} |`);
   lines.push(
@@ -256,7 +308,9 @@ export function renderReport(input: ReportInput): string {
       ? `| Rodadas de CI | ${counts.ciRuns} (${counts.ciFailingRuns} falharam: ${counts.ciReal} erro real, ${counts.ciFlaky} teste instável, ${counts.ciIndeterminate} sem classificação) |`
       : `| Rodadas de CI | ${SEPARATE} (${input.sources.ci}) |`,
   );
-  lines.push(`| Erros achados antes da produção | ${counts.errorsBeforeProduction} |`);
+  lines.push(
+    `| Erros achados antes da produção | ${counts.errorsBeforeProduction ?? `${SEPARATE} (${counts.rejected} reprovados; a CI não foi lida)`} |`,
+  );
   lines.push(
     `| Erros que chegaram à produção | ${counts.productionErrors ?? `${SEPARATE} (${input.sources.incidents === 'missing' ? 'arquivo de incidentes ainda não existe' : 'arquivo de incidentes não pôde ser lido'})`} |`,
   );
@@ -313,6 +367,12 @@ export function renderReport(input: ReportInput): string {
       );
     }
   }
+  if (unreviewed.length > 0) {
+    lines.push('');
+    lines.push(
+      `Sem revisão registrada na semana (fora do denominador): ${unreviewed.map((execution) => execution.id).join(', ')}.`,
+    );
+  }
   lines.push('');
 
   lines.push('## CI');
@@ -352,11 +412,17 @@ export function renderReport(input: ReportInput): string {
   lines.push('| Onde | Erros |');
   lines.push('| ---- | ----: |');
   lines.push(`| Revisão independente (reprovados) | ${counts.rejected} |`);
-  lines.push(`| CI (falhas reais) | ${counts.ciReal} |`);
+  lines.push(
+    reads
+      ? `| CI (falhas reais) | ${counts.ciReal} |`
+      : `| CI (falhas reais) | ${SEPARATE} (${input.sources.ci}) |`,
+  );
   lines.push(
     `| Staging | ${SEPARATE} (não há fonte automática; conferir os RELATORIO.md das execuções) |`,
   );
-  lines.push(`| Produção | ${production ? production.length : SEPARATE} |`);
+  lines.push(
+    `| Produção | ${production ? production.length : `${SEPARATE} (arquivo de incidentes não lido)`} |`,
+  );
   lines.push('');
   if (production && production.length > 0) {
     lines.push('| Data | Incidente | Origem | Detectado | Situação |');
@@ -369,7 +435,7 @@ export function renderReport(input: ReportInput): string {
     lines.push('');
   }
   lines.push(
-    `Fonte de produção: \`${input.sources.incidents === 'ok' ? 'docs/incidentes.md' : input.sources.incidents}\`.`,
+    `Fonte de produção: ${production ? '`docs/incidentes.md`' : `ausente (${input.sources.incidents === 'missing' ? 'arquivo de incidentes ainda não existe' : 'arquivo de incidentes não pôde ser lido'})`}.`,
   );
   lines.push('');
 
@@ -451,8 +517,9 @@ const QUOTED = new RegExp(`${BACKTICK}[^${BACKTICK}]*${BACKTICK}`, 'g');
 const REGEX = /\/\S*?\/[a-z]*/g;
 
 /**
- * One line for a table cell: pipes escaped, code shortened, and any run of 10+ digits cut (a test's
- * value can be a person's number).
+ * One line for a table cell: pipes escaped and code shortened. A run of 10+ digits is only cut
+ * when it is not a person's data (phone, CPF, bare id): those are left whole so the final gate
+ * sees them and refuses the report instead of printing a truncated number as if it were clean.
  */
 function cell(text: string): string {
   const flat = text
@@ -461,9 +528,15 @@ function cell(text: string): string {
     .replace(/\|/g, '/')
     .replace(/\s+/g, ' ')
     .replace(CALL, '…')
-    .replace(LONG_DIGITS, (run) => `${run.slice(0, 6)}…`)
+    .replace(LONG_DIGITS, (run) => (isSafeLongNumber(run) ? `${run.slice(0, 6)}…` : run))
     .trim();
   return flat || SEPARATE;
+}
+
+// A long number that is part of an instant ("2026-12-03T03:20:00") or of an execution id
+// ("d-t116-20261203-0330") may stay whole; anything else is refused by the gate below.
+function isSafeLongNumber(run: string): boolean {
+  return INSTANT.test(run) || ID_PREFIX.test(run);
 }
 
 const PERSONAL_DATA: { name: string; pattern: RegExp }[] = [
@@ -513,12 +586,16 @@ export function findPersonalData(text: string): PersonalDataCheck[] {
   return found;
 }
 
-/** A last gate: the report never leaves with an e-mail, a phone, a CPF or a bare long id. */
+/**
+ * A last gate: the report never leaves with an e-mail, a phone, a CPF or a bare long id. The
+ * message names the kind only: writing the value would put the personal data in stderr and logs,
+ * which is the very thing being refused.
+ */
 export function assertNoPersonalData(text: string): void {
   const [found] = findPersonalData(text);
   if (found)
     throw new Error(
-      `o resumo teria dado pessoal (${found.kind}): "${found.match}…"; confira os títulos dos PRs`,
+      `o resumo teria dado pessoal (${found.kind}); confira os títulos dos PRs e as evidências da CI`,
     );
 }
 

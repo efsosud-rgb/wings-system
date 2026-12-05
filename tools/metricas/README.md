@@ -25,12 +25,22 @@ node tools/metricas/dist/cli.js --sexta 2026-12-04
 | `--limite-gh` | `120`                    | Timeout in seconds for each `gh` call           |
 
 The week runs from Saturday 00:00 to Friday 24:00, São Paulo time. Weeks are named by the Friday
-they end on. `gh` must be installed and authenticated; without it the CI rows say "—" and the
-reason instead of a zero.
+they end on, and "today" (the default of `--sexta`) is the São Paulo day, never the UTC one: at
+22:30 on a Friday `toISOString()` would already be Saturday and the report would come out empty.
+`gh` must be installed and authenticated; without it the CI rows say "—" and the reason instead of
+a zero, and the report still comes out.
 
-A missing duration is always "—" with the reason (no `INTEGRACAO.md` with `RESULTADO: OK`, no
-execution for the task), never a zero. Production incidents come from [docs/incidentes.md](../../docs/incidentes.md),
+A PR counts by its merge instant, not by the `gh` search range (which is whole UTC days): a merge
+on either edge of the week is counted once. The review denominator only counts executions with a
+review on file; the ones that started in the week and were never reviewed are listed apart, with
+the reason. A missing duration is always "—" with the reason (no `INTEGRACAO.md` with `RESULTADO:
+OK`, no execution for the task), never a zero, and an execution that started after the staging is
+not used to measure the wait. Production incidents come from [docs/incidentes.md](../../docs/incidentes.md),
 which the first incident creates from the template in `src/incidents.ts`.
+
+The lesson parser reads the formats the folders use today: `- 02/11/2026 — …`,
+`- **02/12/2026 — …**`, `## 03/12/2026 —`, `## 2026-12-02 ·`, a table row with a date column, and
+`## N. Title` with the date in the file's H1 or, failing that, in the folder name.
 
 ## Tests
 

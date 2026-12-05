@@ -92,20 +92,3 @@ export function oneLine(text: string): string {
   const sentence = /^(.+?[.!?])(?:\s+[A-ZÀ-Ý(]|$)/.exec(flat)?.[1] ?? flat;
   return sentence.length <= 140 ? sentence : `${sentence.slice(0, 137).trimEnd()}…`;
 }
-
-/** "Nenhum bloqueio." in prose counts as no blocker too. */
-export function hasNoBlockers(text: string): boolean {
-  return blockerTitles(text).length === 0;
-}
-
-/** The line approved-or-rejected reviews are decided on: the first blocker, else the ressalva. */
-export function verdictForFinalCommit(
-  reviews: { round: number; text: string; sha: string | null }[],
-): {
-  round: number;
-  sha: string | null;
-  result: ReviewResult;
-} | null {
-  const last = [...reviews].sort((a, b) => a.round - b.round).at(-1);
-  return last ? { round: last.round, sha: last.sha, result: reviewOf(last.text) } : null;
-}

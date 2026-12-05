@@ -111,6 +111,8 @@ export async function collectGitHub(
       createdAt: Date.parse(item.createdAt),
     }));
   } catch (error) {
+    // No run id in the reason: a long one would trip the personal-data gate and kill the report
+    // in exactly the degraded mode it is meant to survive.
     const reason = `não consegui ler as rodadas do CI (gh run list): ${messageOf(error)}`;
     warnings.push(reason);
     return { ciSource: reason, mergedPrs, runs: [], failures: [], warnings };
@@ -123,7 +125,7 @@ export async function collectGitHub(
         const log = await gh(['run', 'view', String(ciRun.id), '--log-failed'], options);
         return { run: ciRun, steps: failedStepNames(log), log };
       } catch (error) {
-        warnings.push(`log da rodada ${ciRun.id} indisponível: ${messageOf(error)}`);
+        warnings.push(`o log de uma rodada falha não foi baixado: ${messageOf(error)}`);
         return { run: ciRun, steps: [], log: null };
       }
     }),

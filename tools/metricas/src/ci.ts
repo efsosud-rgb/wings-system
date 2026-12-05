@@ -28,10 +28,24 @@ interface Rule {
   reason: string;
 }
 
-// Ordered: the first rule that matches decides. "Real" rules come first because a real error
-// (a failing assertion, a timeout of a test that exercises the change) is still a real error
-// when the runner also printed a flaky-looking line.
+// Ordered: the first rule that matches decides. A strong real error (a failing assertion, a type
+// error) wins over a flaky-looking line, because a timeout can hide an assertion that really
+// failed. The wrapper every failed step prints ("Command failed with exit code") is the weakest
+// signal, so it comes after the flaky rules: a run that only timed out stays "teste instável".
 export const RULES: Rule[] = [
+  { kind: 'real', pattern: /AssertionError|expect\(received\)/i, reason: 'asserção falhou' },
+  { kind: 'real', pattern: /error TS\d+:|\bTS\d{4}:/, reason: 'erro de tipo (typecheck)' },
+  { kind: 'real', pattern: /\berror\s{2,}[A-Za-z@]/i, reason: 'erro no lint' },
+  {
+    kind: 'real',
+    pattern: /\b(?:FAIL|✗|×)\s+.{0,200}\.test\.(?:ts|tsx|mjs)/i,
+    reason: 'arquivo de teste falhou',
+  },
+  {
+    kind: 'real',
+    pattern: /Arquivo novo com \d+ linhas/i,
+    reason: 'arquivo novo acima de 600 linhas',
+  },
   {
     kind: 'flaky',
     pattern: /out of shared memory|max_locks_per_transaction/i,
@@ -63,23 +77,10 @@ export const RULES: Rule[] = [
     pattern: /ENOTFOUND|ECONNRESET|ETIMEDOUT|socket hang up/i,
     reason: 'rede do executor caiu',
   },
-  { kind: 'real', pattern: /AssertionError|expect\(received\)/i, reason: 'asserção falhou' },
-  { kind: 'real', pattern: /error TS\d+:|\bTS\d{4}:/, reason: 'erro de tipo (typecheck)' },
-  { kind: 'real', pattern: /\berror\s{2,}[A-Za-z@]/i, reason: 'erro no lint' },
-  {
-    kind: 'real',
-    pattern: /\b(?:FAIL|✗|×)\s+.{0,200}\.test\.(?:ts|tsx|mjs)/i,
-    reason: 'arquivo de teste falhou',
-  },
   {
     kind: 'real',
     pattern: /Command failed with exit code/i,
     reason: 'comando do portão saiu com erro',
-  },
-  {
-    kind: 'real',
-    pattern: /Arquivo novo com \d+ linhas/i,
-    reason: 'arquivo novo acima de 600 linhas',
   },
 ];
 

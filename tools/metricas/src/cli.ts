@@ -11,7 +11,7 @@ import { readExecutions, type Execution, type ExecutionSummary } from './executi
 import { failureOf, collectGitHub } from './github.js';
 import { INCIDENTS_PATH, parseIncidents, type Incident } from './incidents.js';
 import { weeklyLessons, type Lesson } from './lessons.js';
-import { isInPeriod, shiftDate, weekContaining, weekPeriod } from './period.js';
+import { isInPeriod, localDate, shiftDate, weekContaining, weekPeriod } from './period.js';
 import { renderReport, weekRunsOf, type ReportInput } from './report.js';
 import { reviewOf } from './review.js';
 
@@ -27,9 +27,7 @@ async function main(): Promise<void> {
       'limite-gh': { type: 'string', default: '120' },
     },
   });
-  const friday = values.sexta
-    ? weekContaining(values.sexta)
-    : weekContaining(new Date().toISOString().slice(0, 10));
+  const friday = values.sexta ? weekContaining(values.sexta) : weekContaining(localDate());
   const period = weekPeriod(friday);
   const executionsRoot = resolve(values.execucoes);
   const repo = resolve(values.repo);
@@ -75,12 +73,15 @@ async function main(): Promise<void> {
           return {
             executionId: execution.id,
             markdown: readFileSync(join(execution.path, 'LICOES.md'), 'utf8'),
+            date: execution.date,
           };
         } catch {
           return null;
         }
       })
-      .filter((item): item is { executionId: string; markdown: string } => item !== null),
+      .filter(
+        (item): item is { executionId: string; markdown: string; date: string } => item !== null,
+      ),
     period,
   );
 

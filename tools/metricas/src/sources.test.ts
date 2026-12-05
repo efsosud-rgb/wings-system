@@ -3,10 +3,17 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { classifyFailure, dedupeFailures, failedStepNames, type CiFailure } from './ci.js';
-import { lastExecutionBefore, readExecutions } from './execution-dir.js';
+import { readExecutions } from './execution-dir.js';
 import { parseIncidents } from './incidents.js';
 import { datedLessons, weeklyLessons } from './lessons.js';
-import { formatDuration, isInPeriod, medianOf, weekContaining, weekPeriod } from './period.js';
+import {
+  formatDuration,
+  isInPeriod,
+  localDate,
+  medianOf,
+  weekContaining,
+  weekPeriod,
+} from './period.js';
 import { reviewOf, verdictOf } from './review.js';
 
 // A fixed week: Saturday 28/11/2026 00:00 to Friday 04/12/2026 24:00, São Paulo time.
@@ -164,6 +171,21 @@ describe('CI failures', () => {
     ).toBe('real');
   });
 
+  it('classes a real error hidden behind a timeout as a real error, not as flaky', () => {
+    // The first rule that matches decides; a real assertion in a timed-out test is still real.
+    const mixed = [
+      step('test', 'Test timed out in 30000ms.'),
+      step('test', 'AssertionError: expected 1 to be 2'),
+    ].join('\n');
+    expect(classifyFailure(mixed).kind).toBe('real');
+    // A bare timeout stays flaky even when the runner adds its wrapper line.
+    const timeout = [
+      step('test', 'Test timed out in 30000ms.'),
+      step('run', 'Command failed with exit code 1'),
+    ].join('\n');
+    expect(classifyFailure(timeout).kind).toBe('flaky');
+  });
+
   it('does not take a test name that says "rate limit" for a rate-limit error', () => {
     expect(
       classifyFailure(
@@ -256,17 +278,28 @@ describe('execution folders', () => {
     expect(() => readExecutions(join(tempRoot(), 'nada'))).toThrow(/não encontrada/);
   });
 
-  it('takes the task’s last execution before the window', () => {
+  it('takes the task name and branch from meta.json, so a folder with a date range is found', () => {
     const root = tempRoot();
-    execution(root, 'd-t996-20261120-0000', {
-      'meta.json': JSON.stringify({ inicio: '2026-11-20T00:00:00Z' }),
+    execution(root, 'arq-20261130-20261201-0000', {
+      'meta.json': JSON.stringify({
+        tarefa: 'arq-20261130',
+        branch: 'agente/arq-20261130-20261201-0000',
+        inicio: '2026-12-01T00:00:03Z',
+      }),
     });
-    execution(root, 'd-t996-20261202-0000', {
-      'meta.json': JSON.stringify({ inicio: '2026-12-02T00:00:00Z' }),
-    });
-    const executions = readExecutions(root);
-    expect(lastExecutionBefore(executions, 'd-t996', WEEK.start)?.id).toBe('d-t996-20261120-0000');
-    expect(lastExecutionBefore(executions, 'd-t995', WEEK.start)).toBeNull();
+    const [found] = readExecutions(root);
+    expect(found?.task).toBe('arq-20261130');
+    expect(found?.branch).toBe('agente/arq-20261130-20261201-0000');
+    expect(found?.date).toBe('2026-12-01');
+  });
+
+  it('falls back to the folder name when meta.json is broken', () => {
+    const root = tempRoot();
+    execution(root, 'd-t994-20261202-0030', { 'meta.json': '{ not json' });
+    const [found] = readExecutions(root);
+    expect(found?.task).toBe('d-t994');
+    expect(found?.branch).toBeNull();
+    expect(found?.date).toBe('2026-12-02');
   });
 });
 
@@ -324,5 +357,67 @@ describe('incidents and lessons', () => {
       WEEK,
     );
     expect(weekly[0]?.heading).toBe('worktree refused');
+  });
+
+  it('reads the plain bullet format used by lint01 and t044b', () => {
+    // The real shape: "- 02/11/2026 — title. Regra: …", a bullet with no bold and no heading.
+    const notebook = [
+      '# LIÇÕES — lint01',
+      '',
+      '- 02/12/2026 — O `tsc` da API acusou 47 erros. Regra: rode o typecheck.',
+      '- 02/12/2026 — A leitura ao pé da letra deu 78 falsos alarmes. Regra: confira cada achado.',
+    ].join('\n');
+    expect(datedLessons(notebook).map((lesson) => lesson.date)).toEqual([
+      '2026-12-02',
+      '2026-12-02',
+    ]);
+    expect(weeklyLessons([{ executionId: 'lint01', markdown: notebook }], WEEK)).toHaveLength(2);
+  });
+
+  it('reads "## N. Title" lessons dated by the file title (the d-t105 and d-t108 shape)', () => {
+    const notebook = [
+      '# Lições da execução — d-t105 (03/12/2026)',
+      '',
+      '## 1. Mutação precisa reverter o comportamento original inteiro',
+      '',
+      '- **O que aconteceu:**…',
+      '## 2. Campo obrigatório novo em `packages/shared` quebra fixtures do web',
+    ].join('\n');
+    expect(datedLessons(notebook)).toEqual([
+      { date: '2026-12-03', heading: 'Mutação precisa reverter o comportamento original inteiro' },
+      {
+        date: '2026-12-03',
+        heading: 'Campo obrigatório novo em `packages/shared` quebra fixtures do web',
+      },
+    ]);
+    expect(weeklyLessons([{ executionId: 'd-t105', markdown: notebook }], WEEK)).toHaveLength(2);
+  });
+
+  it('reads the table format with a date column', () => {
+    const notebook = [
+      '# LIÇÕES — d-t035a',
+      '| Data | O que houve | Regra | Pega por |',
+      '| --- | --- | --- | --- |',
+      '| 01/11/2026 | Dois testes novos falharam. | Fixe as colunas do banco. | x |',
+    ].join('\n');
+    const [lesson] = datedLessons(notebook);
+    expect(lesson?.date).toBe('2026-11-01');
+    expect(lesson?.heading).toBe('Dois testes novos falharam');
+  });
+
+  it('says no date for "## N. Title" when neither the file nor the folder has one', () => {
+    const notebook = '# Lições\n\n## 1. A lesson with no date anywhere\n';
+    expect(datedLessons(notebook)).toEqual([]);
+    expect(datedLessons(notebook, '2026-12-03')[0]?.date).toBe('2026-12-03');
+  });
+});
+
+describe('the default day', () => {
+  it('is the São Paulo day, so Friday 22:30 is still Friday and not Saturday', () => {
+    // 2026-12-05T01:30:00Z is Friday 04/12 22:30 in São Paulo (UTC-3), not Saturday in UTC.
+    expect(localDate(at('2026-12-05T01:30:00Z'))).toBe('2026-12-04');
+    expect(weekContaining(localDate(at('2026-12-05T01:30:00Z')))).toBe('2026-12-04');
+    expect(localDate(at('2026-12-05T02:59:00Z'))).toBe('2026-12-04');
+    expect(localDate(at('2026-12-05T03:00:00Z'))).toBe('2026-12-05');
   });
 });

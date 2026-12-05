@@ -20,6 +20,15 @@ export function shiftDate(date: string, days: number): string {
   return new Date(Date.parse(`${date}T00:00:00Z`) + days * DAY_MS).toISOString().slice(0, 10);
 }
 
+/**
+ * The calendar day in São Paulo of an instant ("today" for the CLI). UTC-3 all year since 2019,
+ * the same offset the week bounds use; `toISOString()` would already be Saturday at 21:00 Friday.
+ */
+export function localDate(instant: number | Date = Date.now()): string {
+  const ms = instant instanceof Date ? instant.getTime() : instant;
+  return new Date(ms - 3 * 60 * 60 * 1000).toISOString().slice(0, 10);
+}
+
 /** The Friday that ends the week `date` belongs to (the window is Saturday to Friday). */
 export function weekContaining(date: string): string {
   const parsed = Date.parse(`${date}T00:00:00Z`);
