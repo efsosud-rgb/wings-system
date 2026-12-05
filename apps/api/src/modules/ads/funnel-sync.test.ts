@@ -237,3 +237,60 @@ describe('rdCrmGetter', () => {
     expect(calls).toBe(2);
   }, 15_000);
 });
+
+describe('a deal with an unreadable date', () => {
+  const ask = (created_at: string | null) => ({
+    id: 'bad',
+    name: 'Negócio',
+    win: null,
+    created_at: created_at as string,
+    closed_at: null,
+    deal_stage: { id: 's1' },
+    deal_source: { name: 'Busca Paga | Google' },
+  });
+
+  it('is skipped with a warning, and the good deals of the batch are still stored', async () => {
+    const pipelines = [{ name: 'Formatação', deal_stages: [{ id: 's1', name: 'Sem contato' }] }];
+    const fetchImpl = (async (input: unknown) => {
+      const url = new URL(String(input));
+      if (url.pathname.endsWith('/deal_pipelines')) return Response.json(pipelines);
+      return Response.json({
+        deals: [ask('2026-09-28T10:00:00Z'), ask(''), ask(null), ask('not-a-date')],
+        has_more: false,
+      });
+    }) as typeof fetch;
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const read = await syncRdCrmDeals(db, {
+      token: 't',
+      since: '2026-09-01',
+      until: '2026-09-30',
+      fetchImpl,
+    });
+    warn.mockRestore();
+    expect(read.deals).toBe(1);
+    expect(read.raw.map((deal) => deal.id)).toEqual(['bad']);
+    const rows = await db.select().from(rdCrmDeals);
+    expect(rows.filter((row) => row.rdId === 'bad').length).toBe(1);
+  });
+
+  it('a closed_at that does not parse drops the deal too', async () => {
+    const fetchImpl = (async (input: unknown) => {
+      const url = new URL(String(input));
+      if (url.pathname.endsWith('/deal_pipelines')) return Response.json([]);
+      return Response.json({
+        deals: [{ ...ask('2026-09-28T10:00:00Z'), id: 'closed-bad', closed_at: 'nope' }],
+        has_more: false,
+      });
+    }) as typeof fetch;
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const read = await syncRdCrmDeals(db, {
+      token: 't',
+      since: '2026-09-01',
+      until: '2026-09-30',
+      fetchImpl,
+    });
+    warn.mockRestore();
+    expect(read.deals).toBe(0);
+    expect(read.raw).toEqual([]);
+  });
+});

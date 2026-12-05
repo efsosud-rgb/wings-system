@@ -244,6 +244,14 @@ export async function syncRdCrmDeals(
   const deals = await rdAllPages<RdDeal>(get, period);
 
   const now = input.now ?? new Date();
+  // One bad date must not sink the whole 90-day batch: the deal is skipped and
+  // counted, and the process that follows reads RD again rather than a raw date.
+  const readable = deals.filter(
+    (deal) =>
+      isValidDate(deal.created_at) && (deal.closed_at == null || isValidDate(deal.closed_at)),
+  );
+  const skipped = deals.length - readable.length;
+  if (skipped > 0) console.warn(`rd crm: ${skipped} negociação(ões) com data inválida pulada(s)`);
   // The RD labels often say nothing ("Contato pelo Site", a Lead Ads form that made no origin): the
   // platform the lead attribution found (Lead Ads form, paid UTM) stands in for them.
   const attributedPlatform = new Map(
@@ -254,7 +262,7 @@ export async function syncRdCrmDeals(
         .where(isNotNull(campaignLeads.platform))
     ).map((row) => [row.rdDealId, row.platform as string] as const),
   );
-  for (const deal of deals) {
+  for (const deal of readable) {
     const stage = stageOf.get(deal.deal_stage?.id ?? '');
     const sourceLabel = deal.deal_source?.name ?? null;
     const campaignLabel = deal.campaign?.name ?? null;
@@ -282,5 +290,11 @@ export async function syncRdCrmDeals(
       .values({ rdId: deal.id, ...values })
       .onConflictDoUpdate({ target: rdCrmDeals.rdId, set: values });
   }
-  return { deals: deals.length, raw: deals, pipelines };
+  // The Funil follow reads this list later; a deal it cannot date is left out.
+  return { deals: readable.length, raw: readable, pipelines };
+}
+
+function isValidDate(value: string | null | undefined): boolean {
+  if (typeof value !== 'string' || value.trim() === '') return false;
+  return !Number.isNaN(Date.parse(value));
 }
