@@ -203,7 +203,9 @@ describe('the deal summary', () => {
     expect(scrubForModel('falar com ana.12345678@exemplo.com.br')).toBe(
       'falar com [e-mail removido]',
     );
-    expect(scrubForModel('contato: joao.11999998888@exemplo.com')).toBe('contato: [e-mail removido]');
+    expect(scrubForModel('contato: joao.11999998888@exemplo.com')).toBe(
+      'contato: [e-mail removido]',
+    );
   });
 
   it('leaves out form questions about contact or documents', () => {
