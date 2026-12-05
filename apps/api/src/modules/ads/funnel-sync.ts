@@ -173,6 +173,43 @@ export function rdCrmGetter(
   };
 }
 
+/** RD publishes no page ceiling of its own, so the reader sets one. */
+export const RD_MAX_PAGES = 50;
+
+/**
+ * Every page of RD's `/deals`, following `next_page` from each answer. Stops at
+ * `RD_MAX_PAGES`, on a cursor already read, or when RD says a page repeats
+ * itself, warning with the count read instead of looping forever.
+ */
+export async function rdAllPages<T>(
+  get: <R>(path: string, params: Record<string, string>) => Promise<R>,
+  params: Record<string, string>,
+  warn: (message: string) => void = console.warn,
+): Promise<T[]> {
+  const rows: T[] = [];
+  const seen = new Set<string>();
+  let next: string | null = null;
+  for (let page = 0; page < RD_MAX_PAGES; page += 1) {
+    const answer: { deals?: T[]; has_more?: boolean; next_page?: string } = await get('/deals', {
+      ...params,
+      ...(next ? { next_page: next } : {}),
+    });
+    rows.push(...(answer.deals ?? []));
+    const following = answer.has_more && answer.next_page ? answer.next_page : null;
+    if (!following) return rows;
+    if (seen.has(following)) {
+      warn(
+        `RD CRM /deals: next_page repetido (${following}); parei após ${rows.length} registro(s)`,
+      );
+      return rows;
+    }
+    seen.add(following);
+    next = following;
+  }
+  warn(`RD CRM /deals: parei no teto de ${RD_MAX_PAGES} páginas (${rows.length} registro(s))`);
+  return rows;
+}
+
 export async function syncRdCrmDeals(
   db: Database,
   input: { token: string; since: string; until: string; fetchImpl?: typeof fetch; now?: Date },
@@ -204,16 +241,7 @@ export async function syncRdCrmDeals(
     start_date: `${input.since}T00:00:00`,
     end_date: `${input.until}T23:59:59`,
   };
-  const deals: RdDeal[] = [];
-  let next: string | null = null;
-  do {
-    const page: { deals?: RdDeal[]; has_more?: boolean; next_page?: string } = await get('/deals', {
-      ...period,
-      ...(next ? { next_page: next } : {}),
-    });
-    deals.push(...(page.deals ?? []));
-    next = page.has_more && page.next_page ? page.next_page : null;
-  } while (next);
+  const deals = await rdAllPages<RdDeal>(get, period);
 
   const now = input.now ?? new Date();
   // The RD labels often say nothing ("Contato pelo Site", a Lead Ads form that made no origin): the

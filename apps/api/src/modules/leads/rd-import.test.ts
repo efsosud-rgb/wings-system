@@ -1,6 +1,6 @@
 import { WINGS_CLIENT_ID } from '@wings/shared';
 import { and, eq } from 'drizzle-orm';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import type { Database } from '../../db/client.js';
 import {
   clients,
@@ -106,6 +106,30 @@ describe('pure helpers', () => {
       }),
     ).toBe('Casal dos Churros');
     expect(brandOfDeal({ win: null, created_at: '', campaign: { name: 'META ADS' } })).toBeNull();
+  });
+
+  it('stops the deals reader when RD repeats a page, instead of looping forever', async () => {
+    const { rdCrmReader } = await import('./rd-import.js');
+    let calls = 0;
+    const stuck = (async (_input: unknown) => {
+      calls += 1;
+      // No guard means the loop reaches this long before it ever ends; throw so
+      // the broken build fails fast instead of hanging the suite.
+      if (calls > 100) throw new Error('runaway pagination');
+      return new Response(
+        JSON.stringify({
+          deals: [{ id: `d${calls}`, win: null, created_at: '2026-09-28T10:00:00Z' }],
+          has_more: true,
+          next_page: 'same',
+        }),
+        { status: 200, headers: { 'content-type': 'application/json' } },
+      );
+    }) as typeof fetch;
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const deals = await rdCrmReader('t', stuck, 0).deals();
+    warn.mockRestore();
+    expect(calls).toBe(2);
+    expect(deals.map((deal) => deal.id)).toEqual(['d1', 'd2']);
   });
 
   it('reads stage histories in the shapes RD may use, guessing nothing', () => {

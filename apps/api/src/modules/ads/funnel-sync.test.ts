@@ -1,9 +1,15 @@
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import type { Database } from '../../db/client.js';
 import { campaignLeads, ga4TrafficDaily, rdCrmDeals } from '../../db/schema/index.js';
 import type { Ga4Client } from '../../lib/ga4.js';
 import { createTestDatabase, type TestDatabase } from '../../test/db.js';
-import { platformOfRdLabels, syncGa4Traffic, syncRdCrmDeals } from './funnel-sync.js';
+import {
+  platformOfRdLabels,
+  RD_MAX_PAGES,
+  rdAllPages,
+  syncGa4Traffic,
+  syncRdCrmDeals,
+} from './funnel-sync.js';
 
 let harness: TestDatabase;
 let db: Database;
@@ -167,6 +173,51 @@ describe('RD CRM deals into rd_crm_deals', () => {
     expect(
       platformOfRdLabels('Referência | casaldochurros.com.br', 'LP/LE Casal dos Churros'),
     ).toBeNull();
+  });
+});
+
+describe('reading every page of RD deals', () => {
+  const pageOf = (ids: string[], next?: string) => ({
+    deals: ids.map((id) => ({ id, name: null, win: null, created_at: '2026-09-28T10:00:00Z' })),
+    has_more: next !== undefined,
+    ...(next !== undefined ? { next_page: next } : {}),
+  });
+
+  it('follows next_page until it stops', async () => {
+    const answers = [pageOf(['a'], 'p2'), pageOf(['b'], 'p3'), pageOf(['c'])];
+    const get = (async () => answers.shift()!) as <R>() => Promise<R>;
+    await expect(rdAllPages<{ id: string }>(get, {})).resolves.toEqual([
+      { id: 'a', name: null, win: null, created_at: '2026-09-28T10:00:00Z' },
+      { id: 'b', name: null, win: null, created_at: '2026-09-28T10:00:00Z' },
+      { id: 'c', name: null, win: null, created_at: '2026-09-28T10:00:00Z' },
+    ]);
+  });
+
+  it('stops when RD sends back the cursor it just read', async () => {
+    const warn = vi.fn();
+    let calls = 0;
+    const get = (async () => {
+      calls += 1;
+      return pageOf([`deal${calls}`], 'stuck');
+    }) as <R>() => Promise<R>;
+    const rows = await rdAllPages<{ id: string }>(get, {}, warn);
+    // The repeated cursor is caught after the second page, not after forever.
+    expect(calls).toBe(2);
+    expect(rows.map((row) => row.id)).toEqual(['deal1', 'deal2']);
+    expect(warn).toHaveBeenCalledWith(expect.stringContaining('next_page repetido'));
+  });
+
+  it('stops at the page ceiling when every answer moves on', async () => {
+    const warn = vi.fn();
+    let calls = 0;
+    const get = (async () => {
+      calls += 1;
+      return pageOf([`deal${calls}`], `p${calls + 1}`);
+    }) as <R>() => Promise<R>;
+    const rows = await rdAllPages<{ id: string }>(get, {}, warn);
+    expect(calls).toBe(RD_MAX_PAGES);
+    expect(rows).toHaveLength(RD_MAX_PAGES);
+    expect(warn).toHaveBeenCalledWith(expect.stringContaining(`teto de ${RD_MAX_PAGES}`));
   });
 });
 
