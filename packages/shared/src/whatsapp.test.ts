@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import {
   brazilianPhoneVariants,
   canonicalWhatsAppPhone,
+  sameBrazilianPhone,
   templateParamCount,
   waSendKindOf,
   waSendMediaSchema,
@@ -25,6 +26,17 @@ describe('WhatsApp helpers', () => {
     expect(brazilianPhoneVariants('552133330001')).toEqual(['552133330001']);
     expect(canonicalWhatsAppPhone('552199990001')).toBe('5521999990001');
     expect(canonicalWhatsAppPhone('15556696643')).toBe('15556696643');
+  });
+
+  it('matches a number only with its DDD, in any of its Brazilian forms', () => {
+    expect(sameBrazilianPhone('(21) 99999-0001', '5521999990001')).toBe(true);
+    expect(sameBrazilianPhone('5521999990001', '552199990001')).toBe(true);
+    expect(sameBrazilianPhone('(21) 3333-0001', '552133330001')).toBe(true);
+    // The same 8 digits under another DDD are another person.
+    expect(sameBrazilianPhone('(11) 99999-0001', '(21) 99999-0001')).toBe(false);
+    // A partial number (typed without the DDD) is not a match.
+    expect(sameBrazilianPhone('99999-0001', '(21) 99999-0001')).toBe(false);
+    expect(sameBrazilianPhone(null, '(21) 99999-0001')).toBe(false);
   });
 
   it('counts the fields of a template body', () => {

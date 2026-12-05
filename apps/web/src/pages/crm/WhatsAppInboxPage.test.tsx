@@ -381,6 +381,54 @@ describe('the WhatsApp screen', () => {
     expect(screen.getByText('aba da negociação')).toBeTruthy();
   });
 
+  it('a typed number with the same last 8 digits under another DDD is another person', () => {
+    // The deal's number is (21) 99999-0001; the typed one is (11), the same local number.
+    state.targets = [
+      {
+        leadId: 'l5',
+        name: 'Patrícia',
+        phone: '5521999990001',
+        contactName: null,
+        pipeline: 'formatacao',
+        ownerName: 'Luana',
+        open: true,
+        conversationId: null,
+      },
+    ];
+    renderAt('/crm-vendas/whatsapp');
+    fireEvent.click(screen.getByRole('button', { name: 'Nova conversa' }));
+    fireEvent.change(screen.getByPlaceholderText('Nome, telefone ou contato'), {
+      target: { value: '11 99999-0001' },
+    });
+    // Not hidden as if it were the deal's own number: the creation for the new number stays.
+    expect(screen.queryByText(/já está em atendimento/)).toBeNull();
+    expect(
+      screen.getByRole('button', { name: 'Criar negociação e abrir a conversa' }),
+    ).toBeTruthy();
+  });
+
+  it("a typed number in another Brazilian form is the same number as the deal's", () => {
+    state.targets = [
+      {
+        leadId: 'l5',
+        name: 'Patrícia',
+        phone: '5521999990001',
+        contactName: null,
+        pipeline: 'formatacao',
+        ownerName: 'Luana',
+        open: true,
+        conversationId: null,
+      },
+    ];
+    renderAt('/crm-vendas/whatsapp');
+    fireEvent.click(screen.getByRole('button', { name: 'Nova conversa' }));
+    // Written with the DDD and the 9th digit: the same person, so nothing new is offered.
+    fireEvent.change(screen.getByPlaceholderText('Nome, telefone ou contato'), {
+      target: { value: '(21) 99999-0001' },
+    });
+    expect(screen.queryByRole('button', { name: /Criar negociação/ })).toBeNull();
+  });
+
   it('a new number becomes a deal by the manual rule and opens its conversation', () => {
     renderAt('/crm-vendas/whatsapp');
     fireEvent.click(screen.getByRole('button', { name: 'Nova conversa' }));

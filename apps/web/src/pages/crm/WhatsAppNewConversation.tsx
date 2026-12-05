@@ -1,4 +1,4 @@
-import { LEAD_PIPELINE_LABELS, type LeadPipeline } from '@wings/shared';
+import { LEAD_PIPELINE_LABELS, sameBrazilianPhone, type LeadPipeline } from '@wings/shared';
 import { useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { hasPermission, useSession } from '../../api/auth.js';
@@ -41,7 +41,9 @@ export function WhatsAppNewConversation({
   const found = targets.data?.targets ?? [];
   const digits = digitsOf(q);
   const isNumber = /^[\d\s()+.-]+$/.test(q.trim()) && digits.length >= 10 && digits.length <= 13;
-  const sameNumber = found.some((t) => digitsOf(t.phone).endsWith(digits.slice(-8)));
+  // The whole number, DDD included, in any Brazilian form: the same 8 digits under another DDD
+  // are another person (docs/whatsapp/central.md). A partial number never matches.
+  const sameNumber = found.some((t) => sameBrazilianPhone(t.phone, digits));
 
   const go = (target: { leadId: string; conversationId: string | null; phone: string }) => {
     if (by)
