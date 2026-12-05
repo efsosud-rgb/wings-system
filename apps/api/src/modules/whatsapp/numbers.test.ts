@@ -492,6 +492,39 @@ describe('the work numbers', () => {
     expect(JSON.stringify(audit?.metadata)).not.toContain('2.24');
   });
 
+  it('refuses to hand a connected number to another owner, and takes it again when it is not', async () => {
+    await connect(admin.cookies, payload());
+    const other = await sessionFor('admin_master');
+    const otherOwner = await app.inject({
+      method: 'PATCH',
+      url: `/whatsapp/numbers/${numberId}`,
+      cookies: admin.cookies,
+      payload: { ownerEmployeeId: other.id },
+    });
+    expect(otherOwner.statusCode).toBe(409);
+    expect(otherOwner.json()).toMatchObject({ error: 'owner_locked' });
+    const row = await db.query.waNumbers.findFirst({ where: eq(waNumbers.id, numberId) });
+    expect(row?.ownerEmployeeId).toBe(seller.id);
+
+    // The other registry fields still change, and an owner not connected can still be handed over.
+    const label = await app.inject({
+      method: 'PATCH',
+      url: `/whatsapp/numbers/${numberId}`,
+      cookies: admin.cookies,
+      payload: { label: 'Comercial 2' },
+    });
+    expect(label.statusCode).toBe(200);
+    const registered = await register({ phone: '(21) 99999-0009' });
+    const registeredId = registered.json<{ number: { id: string } }>().number.id;
+    const free = await app.inject({
+      method: 'PATCH',
+      url: `/whatsapp/numbers/${registeredId}`,
+      cookies: admin.cookies,
+      payload: { ownerEmployeeId: other.id },
+    });
+    expect(free.statusCode).toBe(200);
+  });
+
   it('does not ask for the syncs before the subscription went through; "Tentar de novo" does', async () => {
     answers.subscribe = () => json({ error: { code: 200, message: 'no permission' } }, 403);
     const first = await connect(admin.cookies, payload());

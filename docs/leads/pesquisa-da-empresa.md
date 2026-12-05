@@ -75,6 +75,11 @@ presença online. Em `leads.enrichment_facts.webResearch` (sem migração):
   copie de uma página são trocados por "[… removido]" antes de gravar. O CNPJ da empresa, anos
   ("2015-2020") e valores em reais ("R$ 12.000.000") ficam. Um telefone fixo sem DDD e sem
   código de área passa: o prompt já pede ao modelo que não os escreva.
+- **Nome de sócio nunca fica no lead (LGPD).** Quando o job acha o CNPJ na mesma rodada, os nomes
+  do QSA (`record.partners`) servem de lista para a limpeza: um `value` que traga o nome inteiro
+  de um sócio (comparado sem acento e sem caixa, `withoutPartnerValues`) vira `null` com o motivo
+  "O texto nomeia uma pessoa; o dado não foi guardado". Nome de pessoa que não seja sócio do
+  CNPJ encontrado não é filtrado: o prompt já pede que o modelo não escreva nomes.
 - Se a busca trouxe páginas mas a resposta do modelo não é o JSON pedido, o passo vira `failed`
   (a chamada foi paga e a reserva fica), em vez de mostrar cinco linhas "não dizem isso".
 - Com a busca sem nenhuma página, o resultado é `done` com todos os campos "—" e o motivo, e a

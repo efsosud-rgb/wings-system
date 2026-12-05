@@ -1,5 +1,5 @@
 import {
-  brazilianPhoneVariants,
+  sameBrazilianPhone,
   WA_SYNC_WINDOW_HOURS,
   type SectorSlug,
   type WaNumber,
@@ -55,9 +55,6 @@ export const officialNumberOf = (env: Env): OfficialNumber => ({
   wabaId: env.WHATSAPP_WABA_ID ?? null,
   phone: env.WINGS_WHATSAPP_NUMBER ?? null,
 });
-
-const samePhone = (a: string | null | undefined, b: string | null | undefined) =>
-  Boolean(a && b && brazilianPhoneVariants(a).some((v) => brazilianPhoneVariants(b).includes(v)));
 
 export interface NumbersDeps {
   db: Database;
@@ -116,6 +113,7 @@ export type ConnectErrorCode =
   | 'official_number'
   | 'phone_taken'
   | 'phone_locked'
+  | 'owner_locked'
   | 'number_mismatch'
   | 'number_in_use'
   | 'not_registered'
@@ -219,7 +217,7 @@ export async function registerNumber(
   input: WaNumberRegister,
   actorId: string,
 ): Promise<WaNumber> {
-  if (samePhone(input.phone, official.phone)) throw new ConnectError('official_number');
+  if (sameBrazilianPhone(input.phone, official.phone)) throw new ConnectError('official_number');
   await activeOwner(db, input.ownerEmployeeId);
   try {
     const [row] = await db
@@ -253,9 +251,14 @@ export async function updateNumber(
   if (!row) throw new ConnectError('not_found');
   if (input.phone !== undefined && input.phone !== row.phone) {
     if (row.status !== 'registered') throw new ConnectError('phone_locked');
-    if (samePhone(input.phone, official.phone)) throw new ConnectError('official_number');
+    if (sameBrazilianPhone(input.phone, official.phone)) throw new ConnectError('official_number');
   }
-  if (input.ownerEmployeeId !== undefined) await activeOwner(db, input.ownerEmployeeId);
+  if (input.ownerEmployeeId !== undefined) {
+    // The number connected in the owner's phone belongs to that owner until it is disconnected.
+    if (input.ownerEmployeeId !== row.ownerEmployeeId && row.status === 'connected')
+      throw new ConnectError('owner_locked');
+    await activeOwner(db, input.ownerEmployeeId);
+  }
   try {
     await db
       .update(waNumbers)
@@ -326,14 +329,14 @@ async function connectReserved(
   const number = pickNumber(listed.data, input.phoneNumberId);
   if (
     number.id === deps.official.phoneNumberId ||
-    samePhone(number.display_phone_number, deps.official.phone)
+    sameBrazilianPhone(number.display_phone_number, deps.official.phone)
   )
     throw new ConnectError('official_number');
   // Only the number registered on this row: another one shared in Meta's window is refused.
   if (
     registered.phone &&
     number.display_phone_number &&
-    !samePhone(number.display_phone_number, registered.phone)
+    !sameBrazilianPhone(number.display_phone_number, registered.phone)
   )
     throw new ConnectError('number_mismatch');
   // Only a number that stays in the WhatsApp Business app is connected here; a new number

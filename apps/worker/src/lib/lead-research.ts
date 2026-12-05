@@ -177,6 +177,23 @@ export function scrubResearchText(text: string): string {
   return out;
 }
 
+/** The QSA's partner names, normalized for a whole-name match; input only, never stored. */
+export function partnerNamesOf(partners: string[]): string[] {
+  return [...new Set(partners.map(plain).filter((name) => name.length > 0))];
+}
+
+/**
+ * True when the value names a partner of the company: every word of the name shows up
+ * in it. The pages may tell a partner's name, but the lead must not carry it (LGPD).
+ */
+export function namesPartner(value: string, partners: string[]): boolean {
+  const haystack = plain(value);
+  return partners.some((partner) => {
+    const words = partner.split(' ').filter((word) => word.length >= 2);
+    return words.length > 0 && words.every((word) => haystack.includes(word));
+  });
+}
+
 const asText = (value: unknown, max: number): string | null => {
   if (typeof value !== 'string') return null;
   const text = scrubResearchText(value).replace(/\s+/g, ' ').trim();
@@ -216,6 +233,7 @@ export function sourcesOf(annotations: unknown): WebResearchSource[] {
 const NO_SOURCE = 'A busca não trouxe páginas para confirmar';
 const NOT_SAID = 'As páginas encontradas não dizem isso';
 const NO_FIELD_SOURCE = 'Nenhuma das páginas encontradas foi indicada como fonte deste dado';
+export const NAMES_PERSON = 'O texto nomeia uma pessoa; o dado não foi guardado';
 
 /** One address in a form two spellings of the same page share (case of the host, "www.", a final "/"). */
 function comparableUrl(raw: string): string | null {
@@ -282,6 +300,23 @@ export function fieldsOf(
       sourceUrl: null,
     };
   });
+}
+
+/**
+ * A finished research checked against the partners the job found: a value that names one is
+ * dropped ("—" with the reason), whatever page it cites. The rest is left as it was.
+ */
+export function withoutPartnerValues(
+  fields: WebResearchField[],
+  partners: string[],
+): WebResearchField[] {
+  const names = partnerNamesOf(partners);
+  if (names.length === 0) return fields;
+  return fields.map((field) =>
+    field.value && namesPartner(field.value, names)
+      ? { key: field.key, value: null, reason: NAMES_PERSON, sourceUrl: null }
+      : field,
+  );
 }
 
 // --- the provider --------------------------------------------------------------------------------

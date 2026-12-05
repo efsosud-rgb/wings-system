@@ -35,7 +35,9 @@ liberar o app (Tech Provider e App Review, ainda não pedidos).
   - Filtros e conversa aberta ficam no endereço (`?filtro=&numero=&setor=&situacao=&de=&ate=&busca=`): o link da
     negociação leva o caminho de volta, e a negociação mostra **"‹ Voltar à conversa"**.
   - **Nova conversa:** "Enviar por" o número oficial (modelo fora das 24 h) ou por um número de trabalho conectado
-    que a pessoa alcança. **WhatsApp** nas fichas de contato e de empresa abre a Nova conversa já buscando.
+    que a pessoa alcança. **WhatsApp** nas fichas de contato e de empresa abre a Nova conversa já buscando. Um
+    número digitado só é o mesmo de uma negociação com DDD e número inteiros, em qualquer forma brasileira
+    (com ou sem o 9º dígito, `sameBrazilianPhone`): os mesmos 8 últimos dígitos sob outro DDD são outra pessoa.
 - **CRM Vendas › WhatsApp › Números** (`/crm-vendas/whatsapp/numeros`, Admin Master): cadastrar e editar (nome,
   número, dono, departamento, "Pode conectar?" `a_confirmar | confirmado | inelegivel`, anotações, checagem do
   celular), por número a conexão, o vencimento do acesso da Meta, contatos e histórico; **Conectar pela Meta** só

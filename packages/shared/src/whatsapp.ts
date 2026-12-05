@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { normalizeBrazilianPhone } from './leads.js';
 import type { ContactBlock } from './contact-opt-out.js';
 import type { SofiaState } from './sofia.js';
 
@@ -294,6 +295,21 @@ export function brazilianPhoneVariants(phone: string): string[] {
 /** The CRM's form of a WhatsApp number: a 12-digit Brazilian mobile gets its 9th digit back. */
 export function canonicalWhatsAppPhone(phone: string): string {
   return brazilianPhoneVariants(phone)[0]!;
+}
+
+/**
+ * Whether two numbers are the same person (docs/whatsapp/central.md): each in any of
+ * its Brazilian variants, DDD and country code included. Only a full number matches:
+ * a partial one (8 digits typed without the DDD) never does.
+ */
+export function sameBrazilianPhone(a: string | null | undefined, b: string | null | undefined) {
+  if (!a || !b) return false;
+  // Variants only compare Brazilian numbers: both are taken to 55 + DDD + number first.
+  const left = normalizeBrazilianPhone(a);
+  const right = normalizeBrazilianPhone(b);
+  if (!left || !right) return false;
+  const variants = brazilianPhoneVariants(right);
+  return brazilianPhoneVariants(left).some((variant) => variants.includes(variant));
 }
 
 /** Placeholders a template body takes ({{1}}, {{2}} ...). */

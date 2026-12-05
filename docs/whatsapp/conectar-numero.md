@@ -13,7 +13,8 @@ o histórico e os contatos entram no CRM como conversa do número.
    (`integrations.manage`, a mesma permissão da chave do número oficial).
 2. **Cadastrar** o número (nome, número, dono entre as pessoas ativas, departamento, "Pode conectar?", anotações
    e a checagem do celular). Só com "Confirmado" a linha mostra **Conectar pela Meta** (a API recusa os outros com
-   409 `not_eligible`).
+   409 `not_eligible`). Depois de conectado, o número e o dono ficam travados (409 `phone_locked` e `owner_locked`):
+   o número é o que a Meta mostrou, e o celular é o do dono. Para trocar o dono, desconecte o número primeiro.
 3. Com o **celular do dono na mão** e o WhatsApp Business aberto, clicar em **Conectar pela Meta** na linha. Na janela da
    Meta: entrar com a conta que administra o portfólio, escolher usar o número que já está no app WhatsApp
    Business, ler o QR code no celular e **aceitar compartilhar o histórico** (recusar deixa sem histórico).

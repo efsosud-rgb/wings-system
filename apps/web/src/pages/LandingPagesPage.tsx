@@ -5,6 +5,7 @@ import {
   utmLinksFor,
   type LandingPageItem,
   type LeadPipeline,
+  type LeadSourceRule,
   type LeadSourceRuleKind,
 } from '@wings/shared';
 import { useState } from 'react';
@@ -22,6 +23,7 @@ import {
   useSourceRules,
   useUpdateLandingPage,
 } from '../api/leads.js';
+import { ConfirmDialog } from '../components/agenda/ConfirmDialog.js';
 import { LoadFailure } from '../components/LoadFailure.js';
 import { Alert, Button } from '../components/ui.js';
 import { failureReason } from '../lib/failure.js';
@@ -451,6 +453,8 @@ function MetaRules() {
   const [pattern, setPattern] = useState('');
   const [clientId, setClientId] = useState('');
   const [pipeline, setPipeline] = useState<LeadPipeline | ''>('');
+  // A rule removed by mistake sends that campaign's leads to no client and no funnel: ask first.
+  const [removing, setRemoving] = useState<LeadSourceRule | null>(null);
   const list = (rules.data?.rules ?? []).filter((rule) => META_KINDS.includes(rule.kind));
   return (
     <section className="block">
@@ -587,7 +591,10 @@ function MetaRules() {
                   type="button"
                   variant="ghost"
                   disabled={remove.isPending}
-                  onClick={() => remove.mutate(rule.id)}
+                  onClick={() => {
+                    remove.reset();
+                    setRemoving(rule);
+                  }}
                 >
                   Remover
                 </Button>
@@ -596,6 +603,26 @@ function MetaRules() {
           ))}
         </tbody>
       </table>
+      {removing && (
+        <ConfirmDialog
+          title="Remover esta regra?"
+          confirmLabel="Remover regra"
+          busyLabel="Removendo…"
+          busy={remove.isPending}
+          error={remove.error ? errorText(remove.error, 'Não foi possível remover a regra.') : null}
+          onCancel={() => {
+            remove.reset();
+            setRemoving(null);
+          }}
+          onConfirm={() => remove.mutate(removing.id, { onSuccess: () => setRemoving(null) })}
+        >
+          <p>
+            Os leads de <span className="mono">{removing.pattern}</span> deixam de ir para{' '}
+            {removing.clientName ?? removing.brand ?? 'um cliente'} e ficam na Wings, marcados "sem
+            regra". Para criar a regra de novo, basta adicionar.
+          </p>
+        </ConfirmDialog>
+      )}
     </section>
   );
 }
