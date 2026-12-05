@@ -87,6 +87,16 @@ describe('what the steps mean together', () => {
     expect(
       outcomeOf({ steps: steps({ meta: 'found', ai: 'refused' }), found: 'meta', ...none }).reason,
     ).toMatch(/teto diário/);
+    // No company to compare with, or no model: the profile was found, but nothing checked it.
+    expect(
+      outcomeOf({ steps: steps({ meta: 'found', ai: 'skipped' }), found: 'meta', ...none }),
+    ).toMatchObject({ status: 'erro', source: 'meta', verdict: null });
+  });
+
+  it('confirms a found profile the model compared, even when it had too little to compare', () => {
+    expect(
+      outcomeOf({ steps: steps({ meta: 'found', ai: 'sem_dados' }), found: 'meta', ...none }),
+    ).toMatchObject({ status: 'confere', source: 'meta', verdict: null });
   });
 });
 
@@ -345,8 +355,8 @@ describe('the check_instagram job', () => {
   });
 
   it('falls back to the search when Meta does not see the profile, and counts that as found by the search', async () => {
-    const leadId = await insertLead({ instagram: 'conta.pessoal' });
-    const cfg = config({ meta: { kind: 'not_found' }, judge: null });
+    const leadId = await insertLead({ instagram: 'conta.pessoal', company_name: 'Padaria Aurora' });
+    const cfg = config({ meta: { kind: 'not_found' }, judge: 'bate' });
     const output = await run(leadId, await jobFor(leadId), cfg, [
       {
         title: 'Conta (@conta.pessoal)',
@@ -359,6 +369,8 @@ describe('the check_instagram job', () => {
       'ig_meta',
       'ig_search',
       'ig_search',
+      'ig_ai',
+      'ig_ai',
     ]);
   });
 
@@ -421,6 +433,25 @@ describe('the check_instagram job', () => {
     expect((await leadRow(leadId)).instagram_check_detail).toMatchObject({
       reason: expect.stringMatching(/teto diário/),
     });
+  });
+
+  it('leaves a found profile "não conferido" when there is no company to compare it with', async () => {
+    // Meta sees the profile, but the form gave no company or site and there is no model: nothing checked it.
+    const leadId = await insertLead({ instagram: 'aurora' });
+    const cfg = config({ judge: null });
+    expect(await run(leadId, await jobFor(leadId), cfg, [])).toMatchObject({
+      status: 'erro',
+      source: 'meta',
+    });
+    expect(cfg.calls.judge).toBe(0);
+    const row = await leadRow(leadId);
+    expect(row.instagram_check_status).toBe('erro');
+    expect(row.instagram_check_detail).toMatchObject({
+      reason: expect.stringMatching(/comparação/),
+    });
+    expect((row.field_checks as { instagram: { status: string } }).instagram.status).toBe(
+      'nao_verificado',
+    );
   });
 
   it('leaves the profile "não conferido" when only the comparison failed, and never retries the paid call', async () => {

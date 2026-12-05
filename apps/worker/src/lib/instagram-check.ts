@@ -292,8 +292,9 @@ export function notFoundReasonOf(steps: InstagramCheckSteps): string {
  * search), `compare` what the model said about the company (null when it was not asked or failed).
  *
  *  - found and the model says it does not match -> nao_bate;
- *  - found but the comparison was refused or failed -> erro (found is not the same as checked);
- *  - found, with nothing to compare -> confere;
+ *  - found and the model compared it -> confere (also when it answered "sem_dados": it looked);
+ *  - found but the comparison was not asked (no company or no model) or was refused/failed ->
+ *    erro (found is not the same as checked);
  *  - not found by any look that happened -> nao_encontrado (suspect, or fake when BOTH looks
  *    happened and found nothing);
  *  - no look decided (every step skipped, refused or failed) -> erro, never a guess.
@@ -325,7 +326,7 @@ export function outcomeOf(input: {
         verdict: null,
       };
     }
-    if (steps.ai === 'error' || steps.ai === 'refused') {
+    if (steps.ai === 'error' || steps.ai === 'refused' || steps.ai === 'skipped') {
       // The profile was found, but nothing compared it with the company: it is not confirmed.
       return {
         ...base,
