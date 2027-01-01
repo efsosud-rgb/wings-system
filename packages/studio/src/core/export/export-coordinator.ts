@@ -8,6 +8,7 @@ import * as pixi from "pixi.js";
 import { AudioProcessor } from "./audio-processor";
 import { ExportProgressUI } from "./export-progress-ui";
 import { ExportError, BrowserCompatibilityError } from "./export-utils";
+import { assertRenderLimits } from "./render-limits";
 import { VideoFrameProcessor } from "./video-frame-processor";
 
 interface ExportConfig {
@@ -95,9 +96,10 @@ export class ExportCoordinator {
 			if (showOverlay) this.progressUI.create();
 			this.canvas.pauseTicker();
 
-			this.edit.executeEditCommand(this.exportCommand);
+			// Limits first: a refused request must not enter export mode or touch the document.
+			const cfg = this.prepareConfig(options);
 
-			const cfg = this.prepareConfig(options.fps ?? this.edit.getEdit().output?.fps ?? 30);
+			this.edit.executeEditCommand(this.exportCommand);
 			report(0, "Preparing...");
 
 			await this.videoProcessor.initialize(this.exportCommand.getClips());
@@ -213,9 +215,11 @@ export class ExportCoordinator {
 		this.progressUI.remove();
 	}
 
-	private prepareConfig(fps: number): ExportConfig {
+	private prepareConfig(options: RenderOptions): ExportConfig {
+		const fps = options.fps ?? this.edit.getEdit().output?.fps ?? 30;
 		const outputSize = this.edit.getEdit().output?.size;
 		const size = { width: outputSize?.width ?? 1920, height: outputSize?.height ?? 1080 };
+		assertRenderLimits(fps, size, options.bitrate);
 		// totalDuration is in seconds
 		return {
 			fps,
