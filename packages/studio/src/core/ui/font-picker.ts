@@ -277,7 +277,16 @@ export class FontPicker {
 		try {
 			const stored = localStorage.getItem(RECENT_FONTS_KEY);
 			if (stored) {
-				this.recentFonts = JSON.parse(stored);
+				// The key lives in the browser's hands: an extension, an older
+				// version or a hand edit can leave an object or a number here, and
+				// `JSON.parse` does not throw for those. Every later `filter` would
+				// then throw and the picker would stop opening (150-A04).
+				const parsed: unknown = JSON.parse(stored);
+				this.recentFonts = Array.isArray(parsed)
+					? parsed.filter((name): name is string => typeof name === "string").slice(0, MAX_RECENT_FONTS)
+					: [];
+				// Rewrite what was discarded, so the next open starts clean.
+				localStorage.setItem(RECENT_FONTS_KEY, JSON.stringify(this.recentFonts));
 			}
 		} catch {
 			this.recentFonts = [];
