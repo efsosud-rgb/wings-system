@@ -857,6 +857,22 @@ describe("Edit loadEdit()", () => {
 			expect(emitSpy).toHaveBeenCalled();
 		});
 
+		it("sanitises an SVG hidden in an image data URL when a project is loaded", async () => {
+			const dirty = '<svg xmlns="http://www.w3.org/2000/svg"><script>alert(1)</script><rect/></svg>';
+			// Two tracks force the full-reload path; the image player is mocked.
+			const config = createMinimalEdit([
+				{ clips: [{ asset: { type: "image", src: `data:image/svg+xml;charset=utf-8,${encodeURIComponent(dirty)}` }, start: 0, length: 3 }] },
+				{ clips: [{ asset: { type: "image", src: "https://example.com/img2.jpg" }, start: 0, length: 3 }] }
+			]);
+
+			await edit.loadEdit(config);
+
+			const src = (edit as unknown as { document: { getTracks(): { clips: { asset: { src: string } }[] }[] } }).document
+				.getTracks()[0].clips[0].asset.src;
+			expect(decodeURIComponent(src)).not.toMatch(/<script/i);
+			expect(decodeURIComponent(src)).toMatch(/<rect/);
+		});
+
 		it("sets background color from timeline.background", async () => {
 			const editConfig: EditConfig = {
 				timeline: {

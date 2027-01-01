@@ -5,7 +5,7 @@ import type { Canvas } from "@canvas/shotstack-canvas";
 import { tryParseClipJson, tryParseTracksJson } from "@core/clipboard/clip-json";
 import { insertClipWithOverlapPolicy } from "@core/clipboard/paste-dispatcher";
 import { remintPastedClipIdentity } from "@core/clipboard/remint-pasted-alias";
-import { parseSvgIntrinsicSize, sanitiseSvg } from "@core/clipboard/svg-clipboard";
+import { isSvgDataUrl, parseSvgIntrinsicSize, sanitiseSvg, sanitiseSvgInUrl } from "@core/clipboard/svg-clipboard";
 import { AddClipCommand } from "@core/commands/add-clip-command";
 import { AddTrackCommand } from "@core/commands/add-track-command";
 import { AddTracksCommand } from "@core/commands/add-tracks-command";
@@ -343,11 +343,14 @@ export class Edit {
 		// Stop playback before mutating — prevents audio bleed from old players
 		this.pause();
 
-		if (this.tracks.length > 0 && !this.hasStructuralChanges(edit)) {
+		// Clone so neither the caller's object nor the stored document is mutated below;
+		// this copy is also the rollback target if the granular path fails halfway.
+		const cloned = structuredClone(edit);
+		this.sanitiseEditSvg(cloned);
+
+		if (this.tracks.length > 0 && !this.hasStructuralChanges(cloned)) {
 			this.lastResolved = null;
 
-			// Clone so preserveClipIdsForGranularUpdate doesn't mutate the caller's object
-			const cloned = structuredClone(edit);
 			this.preserveClipIdsForGranularUpdate(cloned);
 
 			const oldTracks = this.document.getTracks();
@@ -371,7 +374,7 @@ export class Edit {
 
 		try {
 			this.lastResolved = null;
-			this.document = new EditDocument(edit);
+			this.document = new EditDocument(cloned);
 
 			const resolution = this.document.getResolution();
 			const aspectRatio = this.document.getAspectRatio();
@@ -756,9 +759,49 @@ export class Edit {
 	public async addClip(trackIdx: number, clip: Clip): Promise<CommandResult> {
 		ClipSchema.parse(clip);
 		await this.preflightAssetUrls(extractClipUrls(clip));
+		this.sanitiseClipSvg(clip);
 		// Cast to ResolvedClip - the Player and timing resolver handle "auto"/"end" at runtime
 		const command = new AddClipCommand(trackIdx, clip as unknown as ResolvedClip);
 		return this.executeCommand(command);
+	}
+
+	/**
+	 * Clean the SVG markup a clip carries before it enters the document. This is
+	 * the single gate every path that adds or loads clips goes through: an
+	 * `svg` asset's `src`, and an `image` asset pointing at an
+	 * `data:image/svg+xml` URL. Unsanitised markup throws instead of entering.
+	 */
+	private sanitiseClipSvg(clip: Clip): void {
+		const asset = clip.asset as { type?: string; src?: unknown } | undefined;
+		if (!asset || typeof asset.src !== "string") return;
+
+		// Both throw on unreadable markup: refusing beats accepting it unsanitised.
+		if (asset.type === "svg") {
+			asset.src = sanitiseSvg(asset.src);
+			return;
+		}
+		if (asset.type === "image" && isSvgDataUrl(asset.src)) {
+			asset.src = sanitiseSvgInUrl(asset.src);
+		}
+	}
+
+	/**
+	 * Clean every SVG an edit brings along: clips added, pasted, or loading a
+	 * project. The project may cite a Drive file by `wings-drive://<id>` in an
+	 * `image` clip, but validation only accepts an SVG's own markup, which is
+	 * what `sanitiseSvg` reads; a Drive reference is left as it is.
+	 * @internal
+	 */
+	private sanitiseEditSvg(edit: EditConfig): void {
+		for (const track of edit.timeline?.tracks ?? []) {
+			for (const clip of track.clips) {
+				const asset = clip.asset as { type?: string; src?: unknown } | undefined;
+				if (!asset || typeof asset.src !== "string") continue;
+				if (asset.type === "svg" || (asset.type === "image" && isSvgDataUrl(asset.src))) {
+					this.sanitiseClipSvg(clip);
+				}
+			}
+		}
 	}
 
 	public addSvgClip(svgMarkup: string, opts: { trackIndex?: number; start?: Seconds; length?: Seconds } = {}): Promise<void> {
@@ -786,11 +829,7 @@ export class Edit {
 		}
 
 		remintPastedClipIdentity(parsed as { id?: string; alias?: string });
-
-		const asset = parsed.asset as { type?: string; src?: string } | undefined;
-		if (asset?.type === "svg" && typeof asset.src === "string") {
-			asset.src = sanitiseSvg(asset.src);
-		}
+		this.sanitiseClipSvg(parsed);
 
 		if (opts.start !== undefined) parsed.start = opts.start;
 		if (opts.length !== undefined) parsed.length = opts.length;
@@ -831,10 +870,7 @@ export class Edit {
 			clips: track.clips.map(clip => {
 				const cloned = structuredClone(clip) as Clip;
 				remintPastedClipIdentity(cloned as { id?: string; alias?: string });
-				const asset = cloned.asset as { type?: string; src?: string } | undefined;
-				if (asset?.type === "svg" && typeof asset.src === "string") {
-					asset.src = sanitiseSvg(asset.src);
-				}
+				this.sanitiseClipSvg(cloned);
 				const original = typeof cloned.start === "number" ? cloned.start : 0;
 				cloned.start = (original + offset) as Seconds;
 				return cloned;
@@ -1102,6 +1138,7 @@ export class Edit {
 	public async addTrack(trackIdx: number, track: Track): Promise<CommandResult> {
 		TrackSchema.parse(track);
 		await this.preflightAssetUrls(extractTrackUrls(track));
+		for (const clip of track.clips) this.sanitiseClipSvg(clip);
 
 		// Single atomic command — track + all its clips in one undo step.
 		const result = await this.executeCommand(new AddTrackCommand(trackIdx, track));

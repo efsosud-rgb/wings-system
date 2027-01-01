@@ -18,6 +18,12 @@ import { ms, sec } from "@core/timing/types";
 // (vi.mock is hoisted by ts-jest, so placement after imports is fine.)
 vi.mock("@core/clipboard/svg-clipboard", () => ({
 	sanitiseSvg: vi.fn((markup: string) => markup.replace(/<script[\s\S]*?<\/script>/gi, "").replace(/\son\w+="[^"]*"/gi, "")),
+	isSvgDataUrl: vi.fn((url: string) => /^data:image\/svg\+xml/i.test(url)),
+	// Mirrors the real one: decode, sanitise with the stub above, rebuild.
+	sanitiseSvgInUrl: vi.fn((url: string) => {
+		const markup = decodeURIComponent(url.slice(url.indexOf(",") + 1));
+		return `data:image/svg+xml;charset=utf-8,${encodeURIComponent(markup.replace(/<script[\s\S]*?<\/script>/gi, ""))}`;
+	}),
 	parseSvgIntrinsicSize: vi.fn((markup: string) => {
 		const w = markup.match(/\bwidth="(\d+)/i);
 		const h = markup.match(/\bheight="(\d+)/i);
@@ -351,6 +357,31 @@ describe("Edit Clip Operations", () => {
 	});
 
 	describe("addClip()", () => {
+		it("sanitises an svg asset, so no other entry point bypasses the cleaner", async () => {
+			const dirty = '<svg xmlns="http://www.w3.org/2000/svg"><script>alert(1)</script><rect/></svg>';
+
+			await edit.addClip(0, { asset: { type: "svg", src: dirty } as Clip["asset"], start: 0, length: 3, fit: "contain" });
+
+			const clip = edit.getClip(0, edit.getTracks()[0].length - 1);
+			const src = (clip?.asset as { src?: string } | undefined)?.src ?? "";
+			expect(src).not.toMatch(/<script/i);
+			expect(src).toMatch(/<rect/);
+		});
+
+		it("sanitises an SVG hidden inside an image data URL", async () => {
+			const dirty = '<svg xmlns="http://www.w3.org/2000/svg"><script>alert(1)</script><rect/></svg>';
+
+			await edit.addClip(0, {
+				asset: { type: "image", src: `data:image/svg+xml;charset=utf-8,${encodeURIComponent(dirty)}` },
+				start: 0,
+				length: 3
+			});
+
+			const clip = edit.getClip(0, edit.getTracks()[0].length - 1);
+			const src = (clip?.asset as { src?: string } | undefined)?.src ?? "";
+			expect(decodeURIComponent(src)).not.toMatch(/<script/i);
+		});
+
 		it("adds clip to specified track", async () => {
 			const clip = createVideoClip(0, 5);
 
@@ -1418,6 +1449,22 @@ describe("Edit Clip Operations", () => {
 			expect(edit.getTracks()[0].length).toBe(1);
 		});
 
+		it("sanitises an SVG hidden inside an image data URL", async () => {
+			const dirty = '<svg xmlns="http://www.w3.org/2000/svg"><script>alert(1)</script><rect/></svg>';
+			const clipJson = {
+				asset: { type: "image" as const, src: `data:image/svg+xml;charset=utf-8,${encodeURIComponent(dirty)}` },
+				start: 0,
+				length: 3,
+				fit: "contain" as const
+			};
+
+			await edit.addClipFromJson(clipJson as unknown as Parameters<typeof edit.addClipFromJson>[0]);
+
+			const clip = edit.getClip(0, edit.getTracks()[0].length - 1);
+			const src = (clip?.asset as { src?: string } | undefined)?.src ?? "";
+			expect(decodeURIComponent(src)).not.toMatch(/<script/i);
+		});
+
 		it("sanitises embedded SVG src for parity with addSvgClip", async () => {
 			const svgClipJson = {
 				asset: { type: "svg" as const, src: '<svg xmlns="http://www.w3.org/2000/svg"><script>alert(1)</script><rect/></svg>' },
@@ -1431,6 +1478,33 @@ describe("Edit Clip Operations", () => {
 			const clip = edit.getClip(0, edit.getTracks()[0].length - 1);
 			const src = (clip?.asset as { src?: string } | undefined)?.src ?? "";
 			expect(src).not.toMatch(/<script/i);
+		});
+	});
+
+	describe("addTrack()", () => {
+		it("sanitises an svg clip in the track, so a pasted track cannot bypass the cleaner", async () => {
+			const dirty = '<svg xmlns="http://www.w3.org/2000/svg"><script>alert(1)</script><rect/></svg>';
+			const trackCountBefore = edit.getTracks().length;
+
+			await edit.addTrack(trackCountBefore, {
+				clips: [{ asset: { type: "svg", src: dirty } as Clip["asset"], start: 0, length: 3, fit: "contain" }]
+			});
+
+			const src = (edit.getClip(trackCountBefore, 0)?.asset as { src?: string } | undefined)?.src ?? "";
+			expect(src).not.toMatch(/<script/i);
+			expect(src).toMatch(/<rect/);
+		});
+
+		it("sanitises an SVG hidden inside an image data URL in the track", async () => {
+			const dirty = '<svg xmlns="http://www.w3.org/2000/svg"><script>alert(1)</script><rect/></svg>';
+			const trackCountBefore = edit.getTracks().length;
+
+			await edit.addTrack(trackCountBefore, {
+				clips: [{ asset: { type: "image", src: `data:image/svg+xml;charset=utf-8,${encodeURIComponent(dirty)}` }, start: 0, length: 3 }]
+			});
+
+			const src = (edit.getClip(trackCountBefore, 0)?.asset as { src?: string } | undefined)?.src ?? "";
+			expect(decodeURIComponent(src)).not.toMatch(/<script/i);
 		});
 	});
 
