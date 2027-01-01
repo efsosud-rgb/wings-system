@@ -1,4 +1,4 @@
-import { redactUrl } from "@core/shared/url-policy";
+import { checkUrlAllowed, redactUrl } from "@core/shared/url-policy";
 import type { Clip, Track } from "@schemas";
 
 /**
@@ -43,6 +43,20 @@ export function extractClipUrls(clip: Partial<Clip>): string[] {
 	const seen = new Set<string>();
 	walkClipUrls(clip, urls, seen);
 	return urls;
+}
+
+/**
+ * Refuse, before any request leaves the browser, a project address outside the
+ * editor's address rule (151-A02). The preflight HEAD of `addClip`, `addTrack`
+ * and `addFont` would otherwise probe whatever host the document names.
+ */
+export function assertAllowedAssetUrls(urls: string[]): void {
+	for (const url of urls) {
+		const policy = checkUrlAllowed(url, "media");
+		if (!policy.allowed) {
+			throw new InvalidAssetUrlError(url, undefined, policy.reason ?? "not an accepted address");
+		}
+	}
 }
 
 export function extractTrackUrls(track: Partial<Track>): string[] {
