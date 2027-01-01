@@ -5,7 +5,7 @@ import type { Canvas } from "@canvas/shotstack-canvas";
 import { tryParseClipJson, tryParseTracksJson } from "@core/clipboard/clip-json";
 import { insertClipWithOverlapPolicy } from "@core/clipboard/paste-dispatcher";
 import { remintPastedClipIdentity } from "@core/clipboard/remint-pasted-alias";
-import { parseSvgIntrinsicSize, sanitiseSvg } from "@core/clipboard/svg-clipboard";
+import { isSvgDataUrl, parseSvgIntrinsicSize, sanitiseSvg, sanitiseSvgInUrl } from "@core/clipboard/svg-clipboard";
 import { AddClipCommand } from "@core/commands/add-clip-command";
 import { AddTrackCommand } from "@core/commands/add-track-command";
 import { AddTracksCommand } from "@core/commands/add-tracks-command";
@@ -64,7 +64,7 @@ import { migrateLegacyGeneratedAsset } from "./generation/legacy-asset-migration
 import type { GenerationAssetType, GenerationModelDefinition } from "./generation/model-catalogue";
 import { PlayerReconciler } from "./player-reconciler";
 import { resolve as resolveDocument, resolveClip as resolveClipById, type SingleClipContext } from "./resolver";
-import { InvalidAssetUrlError, extractClipUrls, extractTrackUrls } from "./url-validation";
+import { assertSafeAssetUrl, extractClipUrls, extractTrackUrls } from "./url-validation";
 
 /** Internal type for clips with hydrated IDs during edit updates */
 type ClipWithId = Clip & { id?: string };
@@ -207,6 +207,9 @@ export class Edit {
 		// 3. Parse raw edit
 		const parsedEdit = EditSchema.parse(rawEdit) as EditConfig;
 
+		// 3.5 Refuse an internal host before a font, clip or soundtrack is fetched
+		this.assertSafeEditUrls(parsedEdit);
+
 		// 4. Load fonts
 		await Promise.all(
 			(parsedEdit.timeline.fonts ?? []).map(async font => {
@@ -340,24 +343,44 @@ export class Edit {
 		// Validate the incoming config before any mutations
 		EditSchema.parse(edit);
 
+		// Opening a project is the one path where a third party's file decides
+		// what this browser requests: refuse an internal host before any player
+		// is created. `initializeFromDocument` repeats the check for the rest.
+		this.assertSafeEditUrls(edit);
+
 		// Stop playback before mutating — prevents audio bleed from old players
 		this.pause();
 
-		if (this.tracks.length > 0 && !this.hasStructuralChanges(edit)) {
+		// Clone so neither the caller's object nor the stored document is mutated below.
+		// If the granular path fails, the old document and resolved cache are restored;
+		// players and output changes already applied stay as they are.
+		const cloned = structuredClone(edit);
+		this.sanitiseEditSvg(cloned);
+
+		if (this.tracks.length > 0 && !this.hasStructuralChanges(cloned)) {
+			const prevDocument = this.document;
+			const prevLastResolved = this.lastResolved;
 			this.lastResolved = null;
 
-			// Clone so preserveClipIdsForGranularUpdate doesn't mutate the caller's object
-			const cloned = structuredClone(edit);
 			this.preserveClipIdsForGranularUpdate(cloned);
 
-			const oldTracks = this.document.getTracks();
-			const oldOutput = this.document.getOutput();
+			const oldTracks = prevDocument.getTracks();
+			const oldOutput = prevDocument.getOutput();
 
 			this.document = new EditDocument(cloned);
 			this.isBatchingEvents = true;
-			await this.applyGranularChanges(cloned, oldTracks, oldOutput);
-			this.updateTotalDuration();
-			this.isBatchingEvents = false;
+			try {
+				await this.applyGranularChanges(cloned, oldTracks, oldOutput);
+				this.updateTotalDuration();
+			} catch (error) {
+				// A failure halfway leaves the document swapped and the event batch
+				// open; put the old document back and let the caller see the error.
+				this.document = prevDocument;
+				this.lastResolved = prevLastResolved;
+				throw error;
+			} finally {
+				this.isBatchingEvents = false;
+			}
 			this.emitEditChanged("loadEdit:granular");
 			return;
 		}
@@ -371,7 +394,7 @@ export class Edit {
 
 		try {
 			this.lastResolved = null;
-			this.document = new EditDocument(edit);
+			this.document = new EditDocument(cloned);
 
 			const resolution = this.document.getResolution();
 			const aspectRatio = this.document.getAspectRatio();
@@ -756,9 +779,49 @@ export class Edit {
 	public async addClip(trackIdx: number, clip: Clip): Promise<CommandResult> {
 		ClipSchema.parse(clip);
 		await this.preflightAssetUrls(extractClipUrls(clip));
+		this.sanitiseClipSvg(clip);
 		// Cast to ResolvedClip - the Player and timing resolver handle "auto"/"end" at runtime
 		const command = new AddClipCommand(trackIdx, clip as unknown as ResolvedClip);
 		return this.executeCommand(command);
+	}
+
+	/**
+	 * Clean the SVG markup a clip carries before it enters the document. This is
+	 * the single gate every path that adds or loads clips goes through: an
+	 * `svg` asset's `src`, and an `image` asset pointing at an
+	 * `data:image/svg+xml` URL. Unsanitised markup throws instead of entering.
+	 */
+	private sanitiseClipSvg(clip: Clip): void {
+		const asset = clip.asset as { type?: string; src?: unknown } | undefined;
+		if (!asset || typeof asset.src !== "string") return;
+
+		// Both throw on unreadable markup: refusing beats accepting it unsanitised.
+		if (asset.type === "svg") {
+			asset.src = sanitiseSvg(asset.src);
+			return;
+		}
+		if (asset.type === "image" && isSvgDataUrl(asset.src)) {
+			asset.src = sanitiseSvgInUrl(asset.src);
+		}
+	}
+
+	/**
+	 * Clean every SVG an edit brings along: clips added, pasted, or loading a
+	 * project. The project may cite a Drive file by `wings-drive://<id>` in an
+	 * `image` clip, but validation only accepts an SVG's own markup, which is
+	 * what `sanitiseSvg` reads; a Drive reference is left as it is.
+	 * @internal
+	 */
+	private sanitiseEditSvg(edit: EditConfig): void {
+		for (const track of edit.timeline?.tracks ?? []) {
+			for (const clip of track.clips) {
+				const asset = clip.asset as { type?: string; src?: unknown } | undefined;
+				if (!asset || typeof asset.src !== "string") continue;
+				if (asset.type === "svg" || (asset.type === "image" && isSvgDataUrl(asset.src))) {
+					this.sanitiseClipSvg(clip);
+				}
+			}
+		}
 	}
 
 	public addSvgClip(svgMarkup: string, opts: { trackIndex?: number; start?: Seconds; length?: Seconds } = {}): Promise<void> {
@@ -786,11 +849,7 @@ export class Edit {
 		}
 
 		remintPastedClipIdentity(parsed as { id?: string; alias?: string });
-
-		const asset = parsed.asset as { type?: string; src?: string } | undefined;
-		if (asset?.type === "svg" && typeof asset.src === "string") {
-			asset.src = sanitiseSvg(asset.src);
-		}
+		this.sanitiseClipSvg(parsed);
 
 		if (opts.start !== undefined) parsed.start = opts.start;
 		if (opts.length !== undefined) parsed.length = opts.length;
@@ -831,10 +890,7 @@ export class Edit {
 			clips: track.clips.map(clip => {
 				const cloned = structuredClone(clip) as Clip;
 				remintPastedClipIdentity(cloned as { id?: string; alias?: string });
-				const asset = cloned.asset as { type?: string; src?: string } | undefined;
-				if (asset?.type === "svg" && typeof asset.src === "string") {
-					asset.src = sanitiseSvg(asset.src);
-				}
+				this.sanitiseClipSvg(cloned);
 				const original = typeof cloned.start === "number" ? cloned.start : 0;
 				cloned.start = (original + offset) as Seconds;
 				return cloned;
@@ -1076,21 +1132,31 @@ export class Edit {
 		const isContentClip = clipToDelete.playerType !== PlayerType.Luma;
 
 		if (isContentClip) {
-			// Find attached luma in the same track
+			// Find the track's luma, if any
 			const lumaIndex = track.findIndex(clip => clip.playerType === PlayerType.Luma);
 
 			if (lumaIndex !== -1) {
-				// Delete luma first (handles index shifting correctly)
-				// If luma comes before content clip, content clip index shifts after luma deletion
-				const adjustedContentIdx = lumaIndex < clipIdx ? clipIdx - 1 : clipIdx;
+				const luma = track[lumaIndex];
+				// The mask controller applies a track's luma to its first content clip;
+				// an explicit attach records the owner by clip id. Only the owner takes
+				// the luma along — deleting another content clip must not remove it.
+				const ownerId = luma.clipId ? this.lumaContentRelations.get(luma.clipId) : undefined;
+				const firstContent = track.find(clip => clip.playerType !== PlayerType.Luma);
+				const ownsLuma = ownerId ? ownerId === clipToDelete.clipId : firstContent === clipToDelete;
 
-				const lumaCommand = new DeleteClipCommand(trackIdx, lumaIndex);
-				await this.executeCommand(lumaCommand);
+				if (ownsLuma) {
+					// Delete luma first (handles index shifting correctly)
+					// If luma comes before content clip, content clip index shifts after luma deletion
+					const adjustedContentIdx = lumaIndex < clipIdx ? clipIdx - 1 : clipIdx;
 
-				// Now delete content clip with adjusted index — this outcome is the one the
-				// caller asked about, so it is the one returned
-				const contentCommand = new DeleteClipCommand(trackIdx, adjustedContentIdx);
-				return this.executeCommand(contentCommand);
+					const lumaCommand = new DeleteClipCommand(trackIdx, lumaIndex);
+					await this.executeCommand(lumaCommand);
+
+					// Now delete content clip with adjusted index — this outcome is the one the
+					// caller asked about, so it is the one returned
+					const contentCommand = new DeleteClipCommand(trackIdx, adjustedContentIdx);
+					return this.executeCommand(contentCommand);
+				}
 			}
 		}
 
@@ -1102,6 +1168,7 @@ export class Edit {
 	public async addTrack(trackIdx: number, track: Track): Promise<CommandResult> {
 		TrackSchema.parse(track);
 		await this.preflightAssetUrls(extractTrackUrls(track));
+		for (const clip of track.clips) this.sanitiseClipSvg(clip);
 
 		// Single atomic command — track + all its clips in one undo step.
 		const result = await this.executeCommand(new AddTrackCommand(trackIdx, track));
@@ -1344,6 +1411,9 @@ export class Edit {
 		// Cast to ResolvedClip - the timing resolver handles "auto"/"end" at runtime
 		const mergedConfig = deepMerge(currentConfig, updates as unknown as Partial<ResolvedClip>) as ResolvedClip;
 
+		// An update can bring an SVG `src`; clean it before validation.
+		this.sanitiseClipSvg(mergedConfig as unknown as Clip);
+
 		// Validate the merged clip before applying
 		ResolvedClipSchema.parse(mergedConfig);
 
@@ -1387,26 +1457,28 @@ export class Edit {
 	}
 
 	/**
-	 * HEAD-check every external http(s) URL in a payload
+	 * Refuse an asset URL that points at an internal host.
+	 *
+	 * The old HEAD check is gone: it approved what fails (a network error or a
+	 * 5xx became "fine") and blocked what works (a 401/403 on a protected file),
+	 * so it gave false confidence. The asset loader reports a load error instead.
 	 */
-	private async preflightAssetUrls(urls: string[]): Promise<void> {
-		if (typeof document === "undefined" || urls.length === 0) return;
+	private preflightAssetUrls(urls: string[]): void {
+		for (const url of urls) assertSafeAssetUrl(url);
+	}
 
-		const results = await Promise.all(
-			urls.map(async url => {
-				try {
-					const resp = await fetch(url, { method: "HEAD", signal: AbortSignal.timeout(4_000), redirect: "follow" });
-					return { url, status: resp.status };
-				} catch {
-					return { url, status: 0 };
-				}
-			})
-		);
-		for (const { url, status } of results) {
-			if (status >= 400 && status < 500) {
-				throw new InvalidAssetUrlError(url, status, `HTTP ${status}`);
-			}
-		}
+	/**
+	 * Refuse a whole edit whose clip, font or soundtrack URL points at an
+	 * internal host. Runs before anything is fetched, so opening a project from
+	 * a third party cannot make this browser probe the local network.
+	 */
+	private assertSafeEditUrls(edit: EditConfig): void {
+		const urls = [
+			...(edit.timeline?.tracks ?? []).flatMap(track => extractTrackUrls(track)),
+			...(edit.timeline?.fonts ?? []).map(font => font.src),
+			...(edit.timeline?.soundtrack ? [edit.timeline.soundtrack.src] : [])
+		];
+		this.preflightAssetUrls(urls);
 	}
 
 	/** @internal */

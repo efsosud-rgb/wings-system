@@ -32,12 +32,66 @@ export async function readSvgFromClipboardItems(): Promise<string | null> {
 	return null;
 }
 
+// Leading whitespace is accepted: the loader trims it and still treats the
+// value as a data URL, so the markup would otherwise enter unsanitised.
+const SVG_DATA_URL = /^\s*data:image\/svg\+xml(?:;[^,]*)?,/i;
+
+/** Whether `url` is a `data:image/svg+xml` URL, whose payload is SVG markup. */
+export function isSvgDataUrl(url: string): boolean {
+	return SVG_DATA_URL.test(url);
+}
+
+/**
+ * Decode the SVG markup carried by a `data:image/svg+xml` URL.
+ *
+ * Throws `InvalidSvgMarkupError` when the payload cannot be decoded: the same
+ * rule as `sanitiseSvg`, an unreadable SVG is refused rather than passed on.
+ */
+export function decodeSvgDataUrl(url: string): string {
+	const match = SVG_DATA_URL.exec(url);
+	if (!match) throw new InvalidSvgMarkupError("decodeSvgDataUrl: not an SVG data URL");
+
+	const data = url.slice(match[0].length);
+	const params = match[0].slice("data:".length, -1);
+	try {
+		if (/;base64(?:;|$)/i.test(params)) {
+			const binary = atob(data);
+			const bytes = Uint8Array.from(binary, char => char.charCodeAt(0));
+			return new TextDecoder().decode(bytes);
+		}
+		return decodeURIComponent(data);
+	} catch {
+		throw new InvalidSvgMarkupError("decodeSvgDataUrl: unreadable payload");
+	}
+}
+
+/**
+ * Sanitise the markup inside a `data:image/svg+xml` URL and return the URL
+ * rebuilt around the clean copy. Call only when `isSvgDataUrl(url)` is true.
+ * @internal
+ */
+export function sanitiseSvgInUrl(url: string): string {
+	return `data:image/svg+xml;charset=utf-8,${encodeURIComponent(sanitiseSvg(decodeSvgDataUrl(url)))}`;
+}
+
 const DANGEROUS_TAGS = ["script", "foreignObject"] as const;
 const EVENT_HANDLER_ATTR = /^on/i;
 const JS_URL = /^\s*javascript:/i;
 
+/** Thrown when markup cannot be read as XML, so it cannot be sanitised. */
+export class InvalidSvgMarkupError extends Error {
+	constructor(reason: string) {
+		super(`${LOG_PREFIX} ${reason}`);
+		this.name = "InvalidSvgMarkupError";
+	}
+}
+
 /**
  * Sanitise SVG markup before it enters the edit.
+ *
+ * Throws `InvalidSvgMarkupError` when the parser cannot read the markup: an
+ * unsanitised copy must never be handed back (Wings: the upstream version
+ * returned the input unchanged, turning a parse error into an XSS bypass).
  */
 export function sanitiseSvg(markup: string): string {
 	if (typeof DOMParser === "undefined" || typeof XMLSerializer === "undefined") {
@@ -46,8 +100,7 @@ export function sanitiseSvg(markup: string): string {
 
 	const doc = new DOMParser().parseFromString(markup, "image/svg+xml");
 	if (doc.querySelector("parsererror")) {
-		console.warn(`${LOG_PREFIX} sanitiseSvg: parser error, returning input unchanged`);
-		return markup;
+		throw new InvalidSvgMarkupError("sanitiseSvg: parser error, refusing to accept unsanitised markup");
 	}
 
 	for (const tag of DANGEROUS_TAGS) {

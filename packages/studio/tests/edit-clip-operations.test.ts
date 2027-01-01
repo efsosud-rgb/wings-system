@@ -11,6 +11,7 @@ import { PlayerType } from "@canvas/players/player";
 import type { EventEmitter } from "@core/events/event-emitter";
 import type { Clip, ResolvedClip } from "@schemas";
 import { ms, sec } from "@core/timing/types";
+import { InvalidAssetUrlError } from "@core/url-validation";
 
 // Stub the DOM-dependent svg-clipboard helpers — sanitisation is unit-tested
 // in svg-clipboard.test.ts. Here we verify addSvgClip's orchestration: clip
@@ -18,6 +19,12 @@ import { ms, sec } from "@core/timing/types";
 // (vi.mock is hoisted by ts-jest, so placement after imports is fine.)
 vi.mock("@core/clipboard/svg-clipboard", () => ({
 	sanitiseSvg: vi.fn((markup: string) => markup.replace(/<script[\s\S]*?<\/script>/gi, "").replace(/\son\w+="[^"]*"/gi, "")),
+	isSvgDataUrl: vi.fn((url: string) => /^data:image\/svg\+xml/i.test(url)),
+	// Mirrors the real one: decode, sanitise with the stub above, rebuild.
+	sanitiseSvgInUrl: vi.fn((url: string) => {
+		const markup = decodeURIComponent(url.slice(url.indexOf(",") + 1));
+		return `data:image/svg+xml;charset=utf-8,${encodeURIComponent(markup.replace(/<script[\s\S]*?<\/script>/gi, ""))}`;
+	}),
 	parseSvgIntrinsicSize: vi.fn((markup: string) => {
 		const w = markup.match(/\bwidth="(\d+)/i);
 		const h = markup.match(/\bheight="(\d+)/i);
@@ -351,6 +358,63 @@ describe("Edit Clip Operations", () => {
 	});
 
 	describe("addClip()", () => {
+		it("refuses a private or loopback asset URL before making any request", async () => {
+			const fetchSpy = vi.spyOn(globalThis, "fetch");
+
+			const clip: Clip = {
+				asset: { type: "video", src: "http://127.0.0.1:8080/secret.mp4", transcode: false },
+				start: 0,
+				length: 5,
+				fit: "crop"
+			};
+			await expect(edit.addClip(0, clip)).rejects.toBeInstanceOf(InvalidAssetUrlError);
+
+			expect(fetchSpy).not.toHaveBeenCalled();
+			fetchSpy.mockRestore();
+		});
+
+		it("does not HEAD-check a public URL, so a protected file (401) is not refused", async () => {
+			// The old preflight blocked a 401/403 (a real protected file) and let a
+			// network error or 5xx through. It is gone; the loader reports the error.
+			const fetchSpy = vi.spyOn(globalThis, "fetch").mockResolvedValueOnce({ status: 401 } as Response);
+
+			const clip: Clip = {
+				asset: { type: "video", src: "https://cdn.example.com/protected.mp4", transcode: false },
+				start: 0,
+				length: 5,
+				fit: "crop"
+			};
+			await expect(edit.addClip(0, clip)).resolves.toMatchObject({ status: "success" });
+
+			expect(fetchSpy).not.toHaveBeenCalled();
+			fetchSpy.mockRestore();
+		});
+
+		it("sanitises an svg asset, so no other entry point bypasses the cleaner", async () => {
+			const dirty = '<svg xmlns="http://www.w3.org/2000/svg"><script>alert(1)</script><rect/></svg>';
+
+			await edit.addClip(0, { asset: { type: "svg", src: dirty } as Clip["asset"], start: 0, length: 3, fit: "contain" });
+
+			const clip = edit.getClip(0, edit.getTracks()[0].length - 1);
+			const src = (clip?.asset as { src?: string } | undefined)?.src ?? "";
+			expect(src).not.toMatch(/<script/i);
+			expect(src).toMatch(/<rect/);
+		});
+
+		it("sanitises an SVG hidden inside an image data URL", async () => {
+			const dirty = '<svg xmlns="http://www.w3.org/2000/svg"><script>alert(1)</script><rect/></svg>';
+
+			await edit.addClip(0, {
+				asset: { type: "image", src: `data:image/svg+xml;charset=utf-8,${encodeURIComponent(dirty)}` },
+				start: 0,
+				length: 3
+			});
+
+			const clip = edit.getClip(0, edit.getTracks()[0].length - 1);
+			const src = (clip?.asset as { src?: string } | undefined)?.src ?? "";
+			expect(decodeURIComponent(src)).not.toMatch(/<script/i);
+		});
+
 		it("adds clip to specified track", async () => {
 			const clip = createVideoClip(0, 5);
 
@@ -730,18 +794,51 @@ describe("Edit Clip Operations", () => {
 			expect((await edit.setOutputSize(1280, 720)).status).toBe("success");
 		});
 
-		it("deleteClip returns the requested clip's outcome when a luma matte shares the track", async () => {
-			// Track 0: [image (initial), luma, video]
+		it("deleteClip keeps the track's luma when another content clip is deleted", async () => {
+			// Track 0: [image (initial), luma, video]; the luma masks the first content clip (the image).
 			await edit.addClip(0, { asset: { type: "luma", src: "https://example.com/matte.mp4" }, start: 0, length: 5 });
 			await edit.addClip(0, createVideoClip(0, 5));
 
-			// Deleting the video (a content clip) removes the track's luma first, then the video —
-			// the resolved outcome is the video's
+			// Deleting the video (the second content clip) must not take the image's luma.
 			const result = await edit.deleteClip(0, 2);
 
 			expect(result.status).toBe("success");
 			const { tracks } = getEditState(edit);
+			expect(tracks[0].length).toBe(2);
+			expect((tracks[0] as { playerType: PlayerType }[]).some(p => p.playerType === PlayerType.Luma)).toBe(true);
+		});
+
+		it("deleteClip takes the luma along when the deleted clip is the first content clip", async () => {
+			// Track 0: [image (initial), luma, video]; the image is the first content clip.
+			await edit.addClip(0, { asset: { type: "luma", src: "https://example.com/matte.mp4" }, start: 0, length: 5 });
+			await edit.addClip(0, createVideoClip(0, 5));
+
+			const result = await edit.deleteClip(0, 0);
+
+			expect(result.status).toBe("success");
+			const { tracks } = getEditState(edit);
+			// The image and its luma are gone; the video stays.
 			expect(tracks[0].length).toBe(1);
+			expect((tracks[0] as { playerType: PlayerType }[])[0].playerType).toBe(PlayerType.Video);
+		});
+
+		it("deleteClip takes the luma along when the deleted clip is its recorded owner", async () => {
+			// Track 0: [image (initial), luma, video]; record the luma as attached to the video.
+			await edit.addClip(0, { asset: { type: "luma", src: "https://example.com/matte.mp4" }, start: 0, length: 5 });
+			await edit.addClip(0, createVideoClip(0, 5));
+
+			const players = edit.getTracks()[0] as unknown as { playerType: PlayerType; clipId: string | null }[];
+			const luma = players.find(p => p.playerType === PlayerType.Luma)!;
+			const video = players.find(p => p.playerType === PlayerType.Video)!;
+			edit.setLumaContentRelationship(luma.clipId!, video.clipId!);
+
+			const result = await edit.deleteClip(0, 2); // the video, the luma's recorded owner
+
+			expect(result.status).toBe("success");
+			const { tracks } = getEditState(edit);
+			// The video and its luma are gone; the image stays.
+			expect(tracks[0].length).toBe(1);
+			expect((tracks[0] as { playerType: PlayerType }[])[0].playerType).toBe(PlayerType.Image);
 		});
 
 		it("deleteClip takes the luma along when the content clip with it is the last one", async () => {
@@ -904,6 +1001,17 @@ describe("Edit Clip Operations", () => {
 
 			const clipAfter = edit.getClip(0, 1);
 			expect((clipAfter?.asset as { text: string }).text).toBe("Updated");
+		});
+
+		it("sanitises an SVG data URL that arrives through updateClip", async () => {
+			const dirty = '<svg xmlns="http://www.w3.org/2000/svg"><script>alert(1)</script><rect/></svg>';
+			const url = `data:image/svg+xml;charset=utf-8,${encodeURIComponent(dirty)}`;
+
+			await edit.updateClip(0, 0, { asset: { type: "image", src: url } } as never);
+
+			const src = (edit.getClip(0, 0)?.asset as { src: string }).src;
+			expect(decodeURIComponent(src)).not.toMatch(/<script/i);
+			expect(decodeURIComponent(src)).toMatch(/<rect/);
 		});
 
 		it("emits clip:updated event with previous/current", async () => {
@@ -1418,6 +1526,22 @@ describe("Edit Clip Operations", () => {
 			expect(edit.getTracks()[0].length).toBe(1);
 		});
 
+		it("sanitises an SVG hidden inside an image data URL", async () => {
+			const dirty = '<svg xmlns="http://www.w3.org/2000/svg"><script>alert(1)</script><rect/></svg>';
+			const clipJson = {
+				asset: { type: "image" as const, src: `data:image/svg+xml;charset=utf-8,${encodeURIComponent(dirty)}` },
+				start: 0,
+				length: 3,
+				fit: "contain" as const
+			};
+
+			await edit.addClipFromJson(clipJson as unknown as Parameters<typeof edit.addClipFromJson>[0]);
+
+			const clip = edit.getClip(0, edit.getTracks()[0].length - 1);
+			const src = (clip?.asset as { src?: string } | undefined)?.src ?? "";
+			expect(decodeURIComponent(src)).not.toMatch(/<script/i);
+		});
+
 		it("sanitises embedded SVG src for parity with addSvgClip", async () => {
 			const svgClipJson = {
 				asset: { type: "svg" as const, src: '<svg xmlns="http://www.w3.org/2000/svg"><script>alert(1)</script><rect/></svg>' },
@@ -1431,6 +1555,33 @@ describe("Edit Clip Operations", () => {
 			const clip = edit.getClip(0, edit.getTracks()[0].length - 1);
 			const src = (clip?.asset as { src?: string } | undefined)?.src ?? "";
 			expect(src).not.toMatch(/<script/i);
+		});
+	});
+
+	describe("addTrack()", () => {
+		it("sanitises an svg clip in the track, so a pasted track cannot bypass the cleaner", async () => {
+			const dirty = '<svg xmlns="http://www.w3.org/2000/svg"><script>alert(1)</script><rect/></svg>';
+			const trackCountBefore = edit.getTracks().length;
+
+			await edit.addTrack(trackCountBefore, {
+				clips: [{ asset: { type: "svg", src: dirty } as Clip["asset"], start: 0, length: 3, fit: "contain" }]
+			});
+
+			const src = (edit.getClip(trackCountBefore, 0)?.asset as { src?: string } | undefined)?.src ?? "";
+			expect(src).not.toMatch(/<script/i);
+			expect(src).toMatch(/<rect/);
+		});
+
+		it("sanitises an SVG hidden inside an image data URL in the track", async () => {
+			const dirty = '<svg xmlns="http://www.w3.org/2000/svg"><script>alert(1)</script><rect/></svg>';
+			const trackCountBefore = edit.getTracks().length;
+
+			await edit.addTrack(trackCountBefore, {
+				clips: [{ asset: { type: "image", src: `data:image/svg+xml;charset=utf-8,${encodeURIComponent(dirty)}` }, start: 0, length: 3 }]
+			});
+
+			const src = (edit.getClip(trackCountBefore, 0)?.asset as { src?: string } | undefined)?.src ?? "";
+			expect(decodeURIComponent(src)).not.toMatch(/<script/i);
 		});
 	});
 

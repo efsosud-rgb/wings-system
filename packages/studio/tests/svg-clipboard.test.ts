@@ -2,7 +2,16 @@
  * @jest-environment jsdom
  */
 
-import { parseSvgIntrinsicSize, readSvgFromClipboardItems, looksLikeSvg, sanitiseSvg } from "@core/clipboard/svg-clipboard";
+import {
+	InvalidSvgMarkupError,
+	decodeSvgDataUrl,
+	isSvgDataUrl,
+	looksLikeSvg,
+	parseSvgIntrinsicSize,
+	readSvgFromClipboardItems,
+	sanitiseSvg,
+	sanitiseSvgInUrl
+} from "@core/clipboard/svg-clipboard";
 
 describe("readSvgFromClipboardItems", () => {
 	const originalClipboard = navigator.clipboard;
@@ -135,9 +144,42 @@ describe("sanitiseSvg", () => {
 		expect(clean).toMatch(/fill="red"/);
 	});
 
-	it("returns markup unchanged when parsing fails", () => {
-		const garbage = "<svg><<not really svg";
-		expect(sanitiseSvg(garbage)).toBe(garbage);
+	it("refuses markup the parser cannot read instead of returning it unsanitised", () => {
+		// Upstream returned the input unchanged here, so a deliberately malformed
+		// SVG (a `script` after a broken close tag) entered the edit untouched.
+		const garbage = '<svg><<not really svg <script>alert(1)</script>';
+		expect(() => sanitiseSvg(garbage)).toThrow(InvalidSvgMarkupError);
+	});
+});
+
+describe("SVG data URLs", () => {
+	const dirty = '<svg xmlns="http://www.w3.org/2000/svg"><script>alert(1)</script><rect/></svg>';
+
+	it("recognises only data:image/svg+xml addresses", () => {
+		expect(isSvgDataUrl("data:image/svg+xml;charset=utf-8,%3Csvg%2F%3E")).toBe(true);
+		// The loader trims the space and still loads it as a data URL.
+		expect(isSvgDataUrl(" data:image/svg+xml,%3Csvg%2F%3E")).toBe(true);
+		expect(isSvgDataUrl("data:image/png;base64,AAAA")).toBe(false);
+		expect(isSvgDataUrl("https://example.com/a.svg")).toBe(false);
+	});
+
+	it("decodes percent-encoded and base64 payloads", () => {
+		const plain = `data:image/svg+xml,${encodeURIComponent(dirty)}`;
+		const base64 = `data:image/svg+xml;base64,${btoa(dirty)}`;
+		expect(decodeSvgDataUrl(plain)).toBe(dirty);
+		expect(decodeSvgDataUrl(base64)).toBe(dirty);
+	});
+
+	it("sanitises the markup inside the URL, so a script never survives the round trip", () => {
+		const url = `data:image/svg+xml;charset=utf-8,${encodeURIComponent(dirty)}`;
+		const clean = sanitiseSvgInUrl(url);
+		expect(clean.startsWith("data:image/svg+xml")).toBe(true);
+		expect(decodeSvgDataUrl(clean)).not.toMatch(/<script/i);
+		expect(decodeSvgDataUrl(clean)).toMatch(/<rect/);
+	});
+
+	it("refuses a payload that cannot be decoded", () => {
+		expect(() => decodeSvgDataUrl("data:image/svg+xml,%E0%A4%A")).toThrow(InvalidSvgMarkupError);
 	});
 });
 

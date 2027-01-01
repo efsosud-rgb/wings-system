@@ -26,6 +26,8 @@
  */
 
 import { Edit } from "@core/edit-session";
+import { InvalidAssetUrlError } from "@core/url-validation";
+import { EditEvent } from "@core/events/edit-events";
 import { ShotstackEdit } from "@core/shotstack-edit";
 import { PlayerType } from "@canvas/players/player";
 import type { EventEmitter } from "@core/events/event-emitter";
@@ -855,6 +857,70 @@ describe("Edit loadEdit()", () => {
 			// Smart diffing may emit different events depending on change type
 			// At minimum, some form of update event should be emitted
 			expect(emitSpy).toHaveBeenCalled();
+		});
+
+		it("sanitises an SVG hidden in an image data URL when a project is loaded", async () => {
+			const dirty = '<svg xmlns="http://www.w3.org/2000/svg"><script>alert(1)</script><rect/></svg>';
+			// Two tracks force the full-reload path; the image player is mocked.
+			const config = createMinimalEdit([
+				{ clips: [{ asset: { type: "image", src: `data:image/svg+xml;charset=utf-8,${encodeURIComponent(dirty)}` }, start: 0, length: 3 }] },
+				{ clips: [{ asset: { type: "image", src: "https://example.com/img2.jpg" }, start: 0, length: 3 }] }
+			]);
+
+			await edit.loadEdit(config);
+
+			const src = (edit as unknown as { document: { getTracks(): { clips: { asset: { src: string } }[] }[] } }).document
+				.getTracks()[0].clips[0].asset.src;
+			expect(decodeURIComponent(src)).not.toMatch(/<script/i);
+			expect(decodeURIComponent(src)).toMatch(/<rect/);
+		});
+
+		it("refuses to open a project whose clip points at an internal host", async () => {
+			const config = createMinimalEdit([
+				{ clips: [{ asset: { type: "image", src: "http://127.0.0.1:8080/secret.png" }, start: 0, length: 3 }] }
+			]);
+
+			await expect(edit.loadEdit(config)).rejects.toBeInstanceOf(InvalidAssetUrlError);
+		});
+
+		it("refuses to open a project whose soundtrack or font points at an internal host", async () => {
+			const withFont = createMinimalEdit();
+			withFont.timeline.fonts = [{ src: "http://localhost:3000/font.ttf" }];
+			await expect(edit.loadEdit(withFont)).rejects.toBeInstanceOf(InvalidAssetUrlError);
+
+			const withSoundtrack = createMinimalEdit();
+			withSoundtrack.timeline.soundtrack = { src: "http://192.168.0.10/audio.mp3", volume: 1 };
+			await expect(edit.loadEdit(withSoundtrack)).rejects.toBeInstanceOf(InvalidAssetUrlError);
+		});
+
+		it("restores the document and stops batching events when the granular path fails", async () => {
+			const source = (session: Edit) =>
+				(session as unknown as { document: { getTracks(): { clips: { asset: { src: string } }[] }[] } }).document.getTracks()[0]
+					.clips[0].asset.src;
+			expect(source(edit)).toBe("https://example.com/image.jpg");
+
+			// Same shape as the loaded edit, so loadEdit takes the granular path, but
+			// updateClip rejects one clip's timing: applyGranularChanges throws halfway.
+			const broken = createMinimalEdit([{ clips: [{ asset: { type: "image", src: "https://example.com/other.jpg" }, start: 0, length: 1 }] }]);
+			(
+				broken.timeline.tracks[0].clips[0] as unknown as { start: number; length: number }
+			).length = 99;
+			const updateClip = vi
+				.spyOn(edit, "updateClip")
+				.mockRejectedValueOnce(new Error("invalid timing"));
+
+			await expect(edit.loadEdit(broken)).rejects.toThrow("invalid timing");
+
+			// The half-swapped document is rolled back, not left as the new one.
+			expect(source(edit)).toBe("https://example.com/image.jpg");
+			expect(updateClip).toHaveBeenCalled();
+
+			// The failure must not silence every later edit:changed for the session.
+			const changed = vi.fn();
+			edit.getInternalEvents().on(EditEvent.EditChanged, changed);
+			await edit.updateClip(0, 0, { fit: "crop" });
+			expect(changed).toHaveBeenCalled();
+			updateClip.mockRestore();
 		});
 
 		it("sets background color from timeline.background", async () => {
