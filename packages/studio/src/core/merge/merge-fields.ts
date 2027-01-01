@@ -7,10 +7,21 @@
 import type { SerializedMergeField } from "./types";
 
 /**
- * Escapes special regex characters in a string.
+ * Escapes special regex characters in a string (148-A01).
+ * @internal
  */
-function escapeRegExp(str: string): string {
+export function escapeRegExp(str: string): string {
 	return str.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
+/**
+ * `String.prototype.replace` treats `$$`, `$&`, `` $` ``, `$'` and `$n` as
+ * patterns in the *replacement* too, so a merge field whose default value
+ * contains them would restore the wrong text (148-A01).
+ * @internal
+ */
+export function escapeReplacement(str: string): string {
+	return str.replace(/\$/g, "$$$$");
 }
 
 function replaceMergeFieldsRecursive<T>(obj: T, fields: SerializedMergeField[]): T {
@@ -19,7 +30,7 @@ function replaceMergeFieldsRecursive<T>(obj: T, fields: SerializedMergeField[]):
 		for (const { find, replace } of fields) {
 			// Convert replace value to string (handles unknown type from external schema)
 			const replaceStr = typeof replace === "string" ? replace : JSON.stringify(replace);
-			result = result.replace(new RegExp(`\\{\\{\\s*${escapeRegExp(find)}\\s*\\}\\}`, "gi"), replaceStr);
+			result = result.replace(new RegExp(`\\{\\{\\s*${escapeRegExp(find)}\\s*\\}\\}`, "gi"), escapeReplacement(replaceStr));
 		}
 		return result as unknown as T;
 	}
