@@ -794,18 +794,51 @@ describe("Edit Clip Operations", () => {
 			expect((await edit.setOutputSize(1280, 720)).status).toBe("success");
 		});
 
-		it("deleteClip returns the requested clip's outcome when a luma matte shares the track", async () => {
-			// Track 0: [image (initial), luma, video]
+		it("deleteClip keeps the track's luma when another content clip is deleted", async () => {
+			// Track 0: [image (initial), luma, video]; the luma masks the first content clip (the image).
 			await edit.addClip(0, { asset: { type: "luma", src: "https://example.com/matte.mp4" }, start: 0, length: 5 });
 			await edit.addClip(0, createVideoClip(0, 5));
 
-			// Deleting the video (a content clip) removes the track's luma first, then the video —
-			// the resolved outcome is the video's
+			// Deleting the video (the second content clip) must not take the image's luma.
 			const result = await edit.deleteClip(0, 2);
 
 			expect(result.status).toBe("success");
 			const { tracks } = getEditState(edit);
+			expect(tracks[0].length).toBe(2);
+			expect((tracks[0] as { playerType: PlayerType }[]).some(p => p.playerType === PlayerType.Luma)).toBe(true);
+		});
+
+		it("deleteClip takes the luma along when the deleted clip is the first content clip", async () => {
+			// Track 0: [image (initial), luma, video]; the image is the first content clip.
+			await edit.addClip(0, { asset: { type: "luma", src: "https://example.com/matte.mp4" }, start: 0, length: 5 });
+			await edit.addClip(0, createVideoClip(0, 5));
+
+			const result = await edit.deleteClip(0, 0);
+
+			expect(result.status).toBe("success");
+			const { tracks } = getEditState(edit);
+			// The image and its luma are gone; the video stays.
 			expect(tracks[0].length).toBe(1);
+			expect((tracks[0] as { playerType: PlayerType }[])[0].playerType).toBe(PlayerType.Video);
+		});
+
+		it("deleteClip takes the luma along when the deleted clip is its recorded owner", async () => {
+			// Track 0: [image (initial), luma, video]; record the luma as attached to the video.
+			await edit.addClip(0, { asset: { type: "luma", src: "https://example.com/matte.mp4" }, start: 0, length: 5 });
+			await edit.addClip(0, createVideoClip(0, 5));
+
+			const players = edit.getTracks()[0] as unknown as { playerType: PlayerType; clipId: string | null }[];
+			const luma = players.find(p => p.playerType === PlayerType.Luma)!;
+			const video = players.find(p => p.playerType === PlayerType.Video)!;
+			edit.setLumaContentRelationship(luma.clipId!, video.clipId!);
+
+			const result = await edit.deleteClip(0, 2); // the video, the luma's recorded owner
+
+			expect(result.status).toBe("success");
+			const { tracks } = getEditState(edit);
+			// The video and its luma are gone; the image stays.
+			expect(tracks[0].length).toBe(1);
+			expect((tracks[0] as { playerType: PlayerType }[])[0].playerType).toBe(PlayerType.Image);
 		});
 
 		it("deleteClip takes the luma along when the content clip with it is the last one", async () => {

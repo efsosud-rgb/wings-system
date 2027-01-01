@@ -1112,21 +1112,31 @@ export class Edit {
 		const isContentClip = clipToDelete.playerType !== PlayerType.Luma;
 
 		if (isContentClip) {
-			// Find attached luma in the same track
+			// Find the track's luma, if any
 			const lumaIndex = track.findIndex(clip => clip.playerType === PlayerType.Luma);
 
 			if (lumaIndex !== -1) {
-				// Delete luma first (handles index shifting correctly)
-				// If luma comes before content clip, content clip index shifts after luma deletion
-				const adjustedContentIdx = lumaIndex < clipIdx ? clipIdx - 1 : clipIdx;
+				const luma = track[lumaIndex];
+				// The mask controller applies a track's luma to its first content clip;
+				// an explicit attach records the owner by clip id. Only the owner takes
+				// the luma along — deleting another content clip must not remove it.
+				const ownerId = luma.clipId ? this.lumaContentRelations.get(luma.clipId) : undefined;
+				const firstContent = track.find(clip => clip.playerType !== PlayerType.Luma);
+				const ownsLuma = ownerId ? ownerId === clipToDelete.clipId : firstContent === clipToDelete;
 
-				const lumaCommand = new DeleteClipCommand(trackIdx, lumaIndex);
-				await this.executeCommand(lumaCommand);
+				if (ownsLuma) {
+					// Delete luma first (handles index shifting correctly)
+					// If luma comes before content clip, content clip index shifts after luma deletion
+					const adjustedContentIdx = lumaIndex < clipIdx ? clipIdx - 1 : clipIdx;
 
-				// Now delete content clip with adjusted index — this outcome is the one the
-				// caller asked about, so it is the one returned
-				const contentCommand = new DeleteClipCommand(trackIdx, adjustedContentIdx);
-				return this.executeCommand(contentCommand);
+					const lumaCommand = new DeleteClipCommand(trackIdx, lumaIndex);
+					await this.executeCommand(lumaCommand);
+
+					// Now delete content clip with adjusted index — this outcome is the one the
+					// caller asked about, so it is the one returned
+					const contentCommand = new DeleteClipCommand(trackIdx, adjustedContentIdx);
+					return this.executeCommand(contentCommand);
+				}
 			}
 		}
 
