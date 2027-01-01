@@ -1,5 +1,5 @@
 import { RESERVED_OBJECT_KEYS, hasReservedKey } from "./prototype-keys";
-import { checkUrlAllowed } from "./url-policy";
+import { checkUrlAllowed, redactUrl } from "./url-policy";
 
 /** @internal */
 function isObject(item: unknown): item is Record<string, unknown> {
@@ -226,7 +226,8 @@ export async function warnIfCorsBlocked(url: string, onBlocked?: () => void): Pr
 			await fetch(url, { method: "HEAD", mode: "no-cors" });
 			onBlocked?.();
 			console.warn(
-				`[AssetLoader] "${url}" is reachable but its server does not send CORS headers, so the browser blocks it. ` +
+				// Host and file name only: a media address is usually pre-signed (139-A04).
+				`[AssetLoader] "${redactUrl(url)}" is reachable but its server does not send CORS headers, so the browser blocks it. ` +
 					`Add a CORS rule to the bucket/CDN allowing this origin, or ingest the file with the Shotstack Ingest API.`
 			);
 		} catch {

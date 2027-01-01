@@ -60,6 +60,17 @@ describe("warnIfCorsBlocked", () => {
 		expect(warnSpy).not.toHaveBeenCalled();
 	});
 
+	it("warns with the host and file only, never the signed query (139-A04)", async () => {
+		const signed = "https://bucket.s3.amazonaws.com/video.mp4?X-Amz-Signature=secret-token";
+		fetchMock.mockRejectedValueOnce(new TypeError("Failed to fetch")).mockResolvedValueOnce({ type: "opaque" });
+
+		await warnIfCorsBlocked(signed);
+
+		const line = warnSpy.mock.calls.map(args => args.join(" ")).join("\n");
+		expect(line).toContain("bucket.s3.amazonaws.com/video.mp4");
+		expect(line).not.toContain("secret-token");
+	});
+
 	it("skips non-http URLs", async () => {
 		await warnIfCorsBlocked("data:image/png;base64,abc");
 
