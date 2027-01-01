@@ -64,7 +64,7 @@ import { migrateLegacyGeneratedAsset } from "./generation/legacy-asset-migration
 import type { GenerationAssetType, GenerationModelDefinition } from "./generation/model-catalogue";
 import { PlayerReconciler } from "./player-reconciler";
 import { resolve as resolveDocument, resolveClip as resolveClipById, type SingleClipContext } from "./resolver";
-import { InvalidAssetUrlError, extractClipUrls, extractTrackUrls } from "./url-validation";
+import { InvalidAssetUrlError, assertAllowedAssetUrls, extractClipUrls, extractTrackUrls } from "./url-validation";
 
 /** Internal type for clips with hydrated IDs during edit updates */
 type ClipWithId = Clip & { id?: string };
@@ -1391,6 +1391,10 @@ export class Edit {
 	 */
 	private async preflightAssetUrls(urls: string[]): Promise<void> {
 		if (typeof document === "undefined" || urls.length === 0) return;
+
+		// The same rule as the media toolbar (151-A02): a project's address must
+		// not make this browser probe an intranet or a non-https scheme.
+		assertAllowedAssetUrls(urls);
 
 		const results = await Promise.all(
 			urls.map(async url => {

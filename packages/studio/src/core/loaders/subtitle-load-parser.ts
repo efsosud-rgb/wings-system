@@ -1,4 +1,5 @@
 import { type Cue, parseSubtitle } from "@core/captions";
+import { checkUrlAllowed } from "@core/shared/url-policy";
 import * as pixi from "pixi.js";
 
 export interface SubtitleAsset {
@@ -31,6 +32,9 @@ export class SubtitleLoadParser implements pixi.LoaderParser<SubtitleAsset | nul
 	}
 
 	public async load(url: string): Promise<SubtitleAsset | null> {
+		// Same rule as the caption player (131-A02): the address comes from the
+		// project, so it must not make this browser read an intranet host.
+		if (!checkUrlAllowed(url, "subtitle").allowed) return null;
 		try {
 			const response = await fetch(url);
 			if (!response.ok) {

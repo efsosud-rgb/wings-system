@@ -5,6 +5,11 @@ import type { Clip } from "@schemas";
 
 import { type EditCommand, type CommandContext, type CommandResult, CommandSuccess, CommandNoop } from "./types";
 
+/** A clip shorter than this cannot be drawn; the timeline's own edge drag stops here (137-A06). */
+export const MIN_CLIP_LENGTH_SECONDS = 0.1;
+/** The longest a single clip may be: the timeline stops being useful past a day. */
+export const MAX_CLIP_LENGTH_SECONDS = 86_400;
+
 /**
  * Document-only command to resize a clip's length.
  */
@@ -23,6 +28,13 @@ export class ResizeClipCommand implements EditCommand {
 
 	execute(context?: CommandContext): CommandResult {
 		if (!context) throw new Error("ResizeClipCommand.execute: context is required");
+
+		// The length comes from the caller (edge drag, API): zero, negative, NaN
+		// or an unbounded value would reach the render loop as-is (137-A06).
+		const length = Number(this.newLength);
+		if (!Number.isFinite(length) || length < MIN_CLIP_LENGTH_SECONDS || length > MAX_CLIP_LENGTH_SECONDS) {
+			return CommandNoop(`Clip length ${String(this.newLength)} is outside ${MIN_CLIP_LENGTH_SECONDS}..${MAX_CLIP_LENGTH_SECONDS} seconds`);
+		}
 
 		const doc = context.getDocument();
 		if (!doc) throw new Error("ResizeClipCommand.execute: document is required");

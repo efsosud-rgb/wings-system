@@ -44,13 +44,37 @@ export function resolveTimingIntent(intent: TimingIntent, context: Readonly<Reso
 // ─── Legacy Resolution Functions ──────────────────────────────────────────────
 // These still access tracks directly. Prefer resolveTimingIntent with explicit context.
 
+/**
+ * How long to wait for a media file's metadata before giving up. A server that
+ * accepts the connection and then never answers fires neither `loadedmetadata`
+ * nor `error`, and without this the whole timing resolution would wait forever.
+ */
+export const PROBE_MEDIA_TIMEOUT_MS = 5_000;
+
 export function probeMediaDuration(src: string): Promise<number | null> {
 	return new Promise(resolve => {
 		const video = document.createElement("video");
+		let settled = false;
+		const finish = (value: number | null): void => {
+			if (settled) return;
+			settled = true;
+			clearTimeout(timeoutId);
+			// Drop the element's network/decoder work; the listeners no longer matter after `settled`.
+			video.onloadedmetadata = null;
+			video.onerror = null;
+			video.removeAttribute("src");
+			try {
+				video.load();
+			} catch {
+				// Some browsers throw on load() after the source is removed; nothing left to keep.
+			}
+			resolve(value);
+		};
+		const timeoutId = setTimeout(() => finish(null), PROBE_MEDIA_TIMEOUT_MS);
 		video.preload = "metadata";
 		video.crossOrigin = "anonymous";
-		video.onloadedmetadata = (): void => resolve(video.duration);
-		video.onerror = (): void => resolve(null);
+		video.onloadedmetadata = (): void => finish(Number.isFinite(video.duration) && video.duration > 0 ? video.duration : null);
+		video.onerror = (): void => finish(null);
 		video.src = toLoadUrl(src);
 	});
 }

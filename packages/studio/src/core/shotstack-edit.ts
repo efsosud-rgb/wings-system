@@ -3,7 +3,7 @@ import { CommandNoop, type CommandResult } from "./commands/types";
 import { Edit } from "./edit-session";
 import { EditEvent } from "./events/edit-events";
 import { parseFontFamily } from "./fonts/font-config";
-import type { MergeFieldService } from "./merge";
+import { escapeRegExp, escapeReplacement, type MergeFieldService } from "./merge";
 import { ClipSchema, type Clip, type RichTextAsset, type TextAsset } from "./schemas";
 import { getNestedValue, setNestedValue } from "./shared/utils";
 
@@ -558,7 +558,9 @@ export class ShotstackEdit extends Edit {
 				const extractedField = this.mergeFieldService.extractFieldName(value);
 				const templateFieldName = this.mergeFieldService.extractFieldName(template);
 				if (extractedField && templateFieldName && extractedField === templateFieldName) {
-					const substitutedValue = value.replace(new RegExp(`\\{\\{\\s*${extractedField}\\s*\\}\\}`, "gi"), restoreValue);
+					// The field name comes from outside: escape it before it becomes a
+					// pattern, and escape the replacement's own `$` patterns (148-A01).
+					const substitutedValue = value.replace(new RegExp(`\\{\\{\\s*${escapeRegExp(extractedField)}\\s*\\}\\}`, "gi"), escapeReplacement(restoreValue));
 					await this.removeMergeField(clipId, propertyPath, substitutedValue); // eslint-disable-line no-await-in-loop
 				}
 			} else if (typeof value === "object" && value !== null) {
