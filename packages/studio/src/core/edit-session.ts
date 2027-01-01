@@ -1411,6 +1411,9 @@ export class Edit {
 		// Cast to ResolvedClip - the timing resolver handles "auto"/"end" at runtime
 		const mergedConfig = deepMerge(currentConfig, updates as unknown as Partial<ResolvedClip>) as ResolvedClip;
 
+		// An update can bring an SVG `src`; clean it before validation.
+		this.sanitiseClipSvg(mergedConfig as unknown as Clip);
+
 		// Validate the merged clip before applying
 		ResolvedClipSchema.parse(mergedConfig);
 

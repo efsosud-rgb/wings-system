@@ -32,7 +32,9 @@ export async function readSvgFromClipboardItems(): Promise<string | null> {
 	return null;
 }
 
-const SVG_DATA_URL = /^data:image\/svg\+xml(?:;[^,]*)?,/i;
+// Leading whitespace is accepted: the loader trims it and still treats the
+// value as a data URL, so the markup would otherwise enter unsanitised.
+const SVG_DATA_URL = /^\s*data:image\/svg\+xml(?:;[^,]*)?,/i;
 
 /** Whether `url` is a `data:image/svg+xml` URL, whose payload is SVG markup. */
 export function isSvgDataUrl(url: string): boolean {

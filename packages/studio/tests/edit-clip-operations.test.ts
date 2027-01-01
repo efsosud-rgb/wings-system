@@ -1003,6 +1003,17 @@ describe("Edit Clip Operations", () => {
 			expect((clipAfter?.asset as { text: string }).text).toBe("Updated");
 		});
 
+		it("sanitises an SVG data URL that arrives through updateClip", async () => {
+			const dirty = '<svg xmlns="http://www.w3.org/2000/svg"><script>alert(1)</script><rect/></svg>';
+			const url = `data:image/svg+xml;charset=utf-8,${encodeURIComponent(dirty)}`;
+
+			await edit.updateClip(0, 0, { asset: { type: "image", src: url } } as never);
+
+			const src = (edit.getClip(0, 0)?.asset as { src: string }).src;
+			expect(decodeURIComponent(src)).not.toMatch(/<script/i);
+			expect(decodeURIComponent(src)).toMatch(/<rect/);
+		});
+
 		it("emits clip:updated event with previous/current", async () => {
 			emitSpy.mockClear();
 

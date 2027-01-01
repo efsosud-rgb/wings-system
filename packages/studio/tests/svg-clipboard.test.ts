@@ -157,6 +157,8 @@ describe("SVG data URLs", () => {
 
 	it("recognises only data:image/svg+xml addresses", () => {
 		expect(isSvgDataUrl("data:image/svg+xml;charset=utf-8,%3Csvg%2F%3E")).toBe(true);
+		// The loader trims the space and still loads it as a data URL.
+		expect(isSvgDataUrl(" data:image/svg+xml,%3Csvg%2F%3E")).toBe(true);
 		expect(isSvgDataUrl("data:image/png;base64,AAAA")).toBe(false);
 		expect(isSvgDataUrl("https://example.com/a.svg")).toBe(false);
 	});
