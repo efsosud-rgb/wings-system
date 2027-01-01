@@ -25,7 +25,12 @@ export class InvalidAssetUrlError extends Error {
  * party must not make the editor probe the network of whoever opens it.
  */
 function isPrivateHost(hostname: string): boolean {
-	const host = hostname.toLowerCase().replace(/^\[|\]$/g, "");
+	// A trailing dot is a valid FQDN root (`localhost.`), and the WHATWG parser
+	// keeps it in `hostname`; the browser still resolves it to the same host.
+	const host = hostname
+		.toLowerCase()
+		.replace(/^\[|\]$/g, "")
+		.replace(/\.+$/, "");
 
 	if (host === "localhost" || host.endsWith(".localhost")) return true;
 
@@ -70,22 +75,46 @@ function isPrivateHost(hostname: string): boolean {
 }
 
 /**
+ * Parse a URL the way the browser loader will. A regex on the raw text is not
+ * enough: the WHATWG parser trims leading whitespace, turns `http:/host`,
+ * `http:host` and `http:\\host` into `http://host`, and keeps a protocol-relative
+ * `//host` in the host when resolved against a base. So parse first, then decide.
+ * Returns null only when not even a base makes the value a URL.
+ */
+function parseAssetUrl(value: string): URL | null {
+	try {
+		return new URL(value);
+	} catch {
+		try {
+			return new URL(value, "https://relative.invalid/");
+		} catch {
+			return null;
+		}
+	}
+}
+
+function isHttpUrl(parsed: URL | null): parsed is URL {
+	return parsed !== null && (parsed.protocol === "http:" || parsed.protocol === "https:");
+}
+
+/**
  * Refuse an http(s) asset URL that points at a loopback, private or internal
  * host. The preflight runs in the browser of whoever opens the project, so a
  * URL from a third party could otherwise probe that person's network.
  * Non-http(s) schemes (`wings-drive://`, `alias://`, `data:`) are not checked.
  */
 export function assertSafeAssetUrl(url: string): void {
-	if (!/^https?:\/\//i.test(url)) return;
-
-	let hostname: string;
-	try {
-		hostname = new URL(url).hostname;
-	} catch {
-		throw new InvalidAssetUrlError(url, undefined, "malformed URL");
+	const parsed = parseAssetUrl(url);
+	if (!parsed) {
+		// Only a string that claims http(s) but cannot be parsed is suspicious.
+		if (/^\s*https?:/i.test(url)) {
+			throw new InvalidAssetUrlError(url, undefined, "malformed URL");
+		}
+		return;
 	}
+	if (!isHttpUrl(parsed)) return;
 
-	if (isPrivateHost(hostname)) {
+	if (isPrivateHost(parsed.hostname)) {
 		throw new InvalidAssetUrlError(url, undefined, "private or local host");
 	}
 }
@@ -94,7 +123,7 @@ export function assertSafeAssetUrl(url: string): void {
 
 function pushIfHttp(urls: string[], seen: Set<string>, value: unknown): void {
 	if (typeof value !== "string") return;
-	if (!/^https?:\/\//i.test(value)) return;
+	if (!isHttpUrl(parseAssetUrl(value))) return;
 	if (seen.has(value)) return;
 	seen.add(value);
 	urls.push(value);

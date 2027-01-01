@@ -5,7 +5,7 @@
  * a third party must not make it request a loopback, private or internal host.
  */
 
-import { assertSafeAssetUrl, InvalidAssetUrlError } from "@core/url-validation";
+import { assertSafeAssetUrl, extractClipUrls, InvalidAssetUrlError } from "@core/url-validation";
 
 describe("assertSafeAssetUrl", () => {
 	it("refuses loopback, private, link-local and internal hosts", () => {
@@ -34,12 +34,42 @@ describe("assertSafeAssetUrl", () => {
 		}
 	});
 
+	it("refuses URL spellings the browser normalises to an internal host", () => {
+		// A regex on the raw text cannot see these; `new URL` normalises each to
+		// http://127.0.0.1:8080/x.mp4 and the loader then requests it.
+		const blocked = [
+			" http://127.0.0.1:8080/x.mp4",
+			"http:/127.0.0.1:8080/x.mp4",
+			"http:127.0.0.1:8080/x.mp4",
+			"http:\\127.0.0.1:8080\\x.mp4",
+			"//127.0.0.1:8080/x.mp4",
+			"http://localhost.:8080/x.mp4",
+			"http://app.localhost.:8080/x.mp4",
+			"http://printer.local./x.mp4",
+			"http://127.0.0.1./x.mp4"
+		];
+
+		for (const url of blocked) {
+			expect(() => assertSafeAssetUrl(url)).toThrow(InvalidAssetUrlError);
+		}
+	});
+
+	it("collects the normalised spellings so the preflight sees them", () => {
+		const urls = extractClipUrls({
+			asset: { type: "video", src: " http://127.0.0.1:8080/x.mp4" } as never
+		});
+		expect(urls).toEqual([" http://127.0.0.1:8080/x.mp4"]);
+	});
+
 	it("accepts public hosts and non-http schemes", () => {
 		const allowed = [
 			"https://example.com/x.mp4",
 			"https://bucket.s3.amazonaws.com/x.png",
 			"http://172.32.0.1/x.mp4", // just outside 172.16/12
 			"http://192.169.0.1/x.mp4",
+			" https://example.com/x.mp4",
+			"//example.com/x.mp4",
+			"assets/poster.png",
 			"wings-drive://abc",
 			"alias://VIDEO",
 			"data:image/png;base64,AAAA"
