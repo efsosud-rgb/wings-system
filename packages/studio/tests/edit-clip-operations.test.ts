@@ -373,6 +373,23 @@ describe("Edit Clip Operations", () => {
 			fetchSpy.mockRestore();
 		});
 
+		it("does not HEAD-check a public URL, so a protected file (401) is not refused", async () => {
+			// The old preflight blocked a 401/403 (a real protected file) and let a
+			// network error or 5xx through. It is gone; the loader reports the error.
+			const fetchSpy = vi.spyOn(globalThis, "fetch").mockResolvedValueOnce({ status: 401 } as Response);
+
+			const clip: Clip = {
+				asset: { type: "video", src: "https://cdn.example.com/protected.mp4", transcode: false },
+				start: 0,
+				length: 5,
+				fit: "crop"
+			};
+			await expect(edit.addClip(0, clip)).resolves.toMatchObject({ status: "success" });
+
+			expect(fetchSpy).not.toHaveBeenCalled();
+			fetchSpy.mockRestore();
+		});
+
 		it("sanitises an svg asset, so no other entry point bypasses the cleaner", async () => {
 			const dirty = '<svg xmlns="http://www.w3.org/2000/svg"><script>alert(1)</script><rect/></svg>';
 
