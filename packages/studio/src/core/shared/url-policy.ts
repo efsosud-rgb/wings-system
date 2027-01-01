@@ -69,7 +69,7 @@ export function checkUrlAllowed(raw: string, purpose: UrlPurpose = "media"): Url
 		return { allowed: false, reason: "Invalid address." };
 	}
 
-	if (url.protocol === "blob:" && (purpose === "image" || purpose === "asset")) {
+	if (url.protocol === "blob:" && purpose === "image") {
 		return { allowed: true };
 	}
 

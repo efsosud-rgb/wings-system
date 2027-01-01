@@ -54,6 +54,8 @@ describe("checkUrlAllowed", () => {
 	it("allows blob: only for image sources", () => {
 		expect(checkUrlAllowed("blob:https://wingssystem.online/1234", "image").allowed).toBe(true);
 		expect(checkUrlAllowed("blob:https://wingssystem.online/1234", "media").allowed).toBe(false);
+		// A generation input is fetched by the server, which cannot resolve a browser blob.
+		expect(checkUrlAllowed("blob:https://wingssystem.online/1234", "asset").allowed).toBe(false);
 	});
 
 	it("isUrlAllowed is the boolean of the same rule", () => {
