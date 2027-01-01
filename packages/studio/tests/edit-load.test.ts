@@ -26,6 +26,7 @@
  */
 
 import { Edit } from "@core/edit-session";
+import { InvalidAssetUrlError } from "@core/url-validation";
 import { EditEvent } from "@core/events/edit-events";
 import { ShotstackEdit } from "@core/shotstack-edit";
 import { PlayerType } from "@canvas/players/player";
@@ -872,6 +873,24 @@ describe("Edit loadEdit()", () => {
 				.getTracks()[0].clips[0].asset.src;
 			expect(decodeURIComponent(src)).not.toMatch(/<script/i);
 			expect(decodeURIComponent(src)).toMatch(/<rect/);
+		});
+
+		it("refuses to open a project whose clip points at an internal host", async () => {
+			const config = createMinimalEdit([
+				{ clips: [{ asset: { type: "image", src: "http://127.0.0.1:8080/secret.png" }, start: 0, length: 3 }] }
+			]);
+
+			await expect(edit.loadEdit(config)).rejects.toBeInstanceOf(InvalidAssetUrlError);
+		});
+
+		it("refuses to open a project whose soundtrack or font points at an internal host", async () => {
+			const withFont = createMinimalEdit();
+			withFont.timeline.fonts = [{ src: "http://localhost:3000/font.ttf" }];
+			await expect(edit.loadEdit(withFont)).rejects.toBeInstanceOf(InvalidAssetUrlError);
+
+			const withSoundtrack = createMinimalEdit();
+			withSoundtrack.timeline.soundtrack = { src: "http://192.168.0.10/audio.mp3", volume: 1 };
+			await expect(edit.loadEdit(withSoundtrack)).rejects.toBeInstanceOf(InvalidAssetUrlError);
 		});
 
 		it("restores the document and stops batching events when the granular path fails", async () => {

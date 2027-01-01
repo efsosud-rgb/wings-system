@@ -207,6 +207,9 @@ export class Edit {
 		// 3. Parse raw edit
 		const parsedEdit = EditSchema.parse(rawEdit) as EditConfig;
 
+		// 3.5 Refuse an internal host before a font, clip or soundtrack is fetched
+		this.assertSafeEditUrls(parsedEdit);
+
 		// 4. Load fonts
 		await Promise.all(
 			(parsedEdit.timeline.fonts ?? []).map(async font => {
@@ -340,11 +343,17 @@ export class Edit {
 		// Validate the incoming config before any mutations
 		EditSchema.parse(edit);
 
+		// Opening a project is the one path where a third party's file decides
+		// what this browser requests: refuse an internal host before any player
+		// is created. `initializeFromDocument` repeats the check for the rest.
+		this.assertSafeEditUrls(edit);
+
 		// Stop playback before mutating — prevents audio bleed from old players
 		this.pause();
 
-		// Clone so neither the caller's object nor the stored document is mutated below;
-		// this copy is also the rollback target if the granular path fails halfway.
+		// Clone so neither the caller's object nor the stored document is mutated below.
+		// If the granular path fails, the old document and resolved cache are restored;
+		// players and output changes already applied stay as they are.
 		const cloned = structuredClone(edit);
 		this.sanitiseEditSvg(cloned);
 
@@ -1453,6 +1462,20 @@ export class Edit {
 	 */
 	private preflightAssetUrls(urls: string[]): void {
 		for (const url of urls) assertSafeAssetUrl(url);
+	}
+
+	/**
+	 * Refuse a whole edit whose clip, font or soundtrack URL points at an
+	 * internal host. Runs before anything is fetched, so opening a project from
+	 * a third party cannot make this browser probe the local network.
+	 */
+	private assertSafeEditUrls(edit: EditConfig): void {
+		const urls = [
+			...(edit.timeline?.tracks ?? []).flatMap(track => extractTrackUrls(track)),
+			...(edit.timeline?.fonts ?? []).map(font => font.src),
+			...(edit.timeline?.soundtrack ? [edit.timeline.soundtrack.src] : [])
+		];
+		this.preflightAssetUrls(urls);
 	}
 
 	/** @internal */
