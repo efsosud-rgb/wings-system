@@ -11,6 +11,7 @@ import { PlayerType } from "@canvas/players/player";
 import type { EventEmitter } from "@core/events/event-emitter";
 import type { Clip, ResolvedClip } from "@schemas";
 import { ms, sec } from "@core/timing/types";
+import { InvalidAssetUrlError } from "@core/url-validation";
 
 // Stub the DOM-dependent svg-clipboard helpers — sanitisation is unit-tested
 // in svg-clipboard.test.ts. Here we verify addSvgClip's orchestration: clip
@@ -357,6 +358,21 @@ describe("Edit Clip Operations", () => {
 	});
 
 	describe("addClip()", () => {
+		it("refuses a private or loopback asset URL before making any request", async () => {
+			const fetchSpy = vi.spyOn(globalThis, "fetch");
+
+			const clip: Clip = {
+				asset: { type: "video", src: "http://127.0.0.1:8080/secret.mp4", transcode: false },
+				start: 0,
+				length: 5,
+				fit: "crop"
+			};
+			await expect(edit.addClip(0, clip)).rejects.toBeInstanceOf(InvalidAssetUrlError);
+
+			expect(fetchSpy).not.toHaveBeenCalled();
+			fetchSpy.mockRestore();
+		});
+
 		it("sanitises an svg asset, so no other entry point bypasses the cleaner", async () => {
 			const dirty = '<svg xmlns="http://www.w3.org/2000/svg"><script>alert(1)</script><rect/></svg>';
 

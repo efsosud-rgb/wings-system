@@ -64,7 +64,7 @@ import { migrateLegacyGeneratedAsset } from "./generation/legacy-asset-migration
 import type { GenerationAssetType, GenerationModelDefinition } from "./generation/model-catalogue";
 import { PlayerReconciler } from "./player-reconciler";
 import { resolve as resolveDocument, resolveClip as resolveClipById, type SingleClipContext } from "./resolver";
-import { InvalidAssetUrlError, extractClipUrls, extractTrackUrls } from "./url-validation";
+import { InvalidAssetUrlError, assertSafeAssetUrl, extractClipUrls, extractTrackUrls } from "./url-validation";
 
 /** Internal type for clips with hydrated IDs during edit updates */
 type ClipWithId = Clip & { id?: string };
@@ -1427,6 +1427,9 @@ export class Edit {
 	 * HEAD-check every external http(s) URL in a payload
 	 */
 	private async preflightAssetUrls(urls: string[]): Promise<void> {
+		// Refuse internal hosts before any request: the check runs in the browser
+		// of whoever opens the project, so a third-party URL must not probe it.
+		for (const url of urls) assertSafeAssetUrl(url);
 		if (typeof document === "undefined" || urls.length === 0) return;
 
 		const results = await Promise.all(
