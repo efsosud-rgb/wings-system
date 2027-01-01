@@ -26,6 +26,7 @@
  */
 
 import { Edit } from "@core/edit-session";
+import { EditEvent } from "@core/events/edit-events";
 import { ShotstackEdit } from "@core/shotstack-edit";
 import { PlayerType } from "@canvas/players/player";
 import type { EventEmitter } from "@core/events/event-emitter";
@@ -871,6 +872,36 @@ describe("Edit loadEdit()", () => {
 				.getTracks()[0].clips[0].asset.src;
 			expect(decodeURIComponent(src)).not.toMatch(/<script/i);
 			expect(decodeURIComponent(src)).toMatch(/<rect/);
+		});
+
+		it("restores the document and stops batching events when the granular path fails", async () => {
+			const source = (session: Edit) =>
+				(session as unknown as { document: { getTracks(): { clips: { asset: { src: string } }[] }[] } }).document.getTracks()[0]
+					.clips[0].asset.src;
+			expect(source(edit)).toBe("https://example.com/image.jpg");
+
+			// Same shape as the loaded edit, so loadEdit takes the granular path, but
+			// updateClip rejects one clip's timing: applyGranularChanges throws halfway.
+			const broken = createMinimalEdit([{ clips: [{ asset: { type: "image", src: "https://example.com/other.jpg" }, start: 0, length: 1 }] }]);
+			(
+				broken.timeline.tracks[0].clips[0] as unknown as { start: number; length: number }
+			).length = 99;
+			const updateClip = vi
+				.spyOn(edit, "updateClip")
+				.mockRejectedValueOnce(new Error("invalid timing"));
+
+			await expect(edit.loadEdit(broken)).rejects.toThrow("invalid timing");
+
+			// The half-swapped document is rolled back, not left as the new one.
+			expect(source(edit)).toBe("https://example.com/image.jpg");
+			expect(updateClip).toHaveBeenCalled();
+
+			// The failure must not silence every later edit:changed for the session.
+			const changed = vi.fn();
+			edit.getInternalEvents().on(EditEvent.EditChanged, changed);
+			await edit.updateClip(0, 0, { fit: "crop" });
+			expect(changed).toHaveBeenCalled();
+			updateClip.mockRestore();
 		});
 
 		it("sets background color from timeline.background", async () => {

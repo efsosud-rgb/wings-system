@@ -349,18 +349,29 @@ export class Edit {
 		this.sanitiseEditSvg(cloned);
 
 		if (this.tracks.length > 0 && !this.hasStructuralChanges(cloned)) {
+			const prevDocument = this.document;
+			const prevLastResolved = this.lastResolved;
 			this.lastResolved = null;
 
 			this.preserveClipIdsForGranularUpdate(cloned);
 
-			const oldTracks = this.document.getTracks();
-			const oldOutput = this.document.getOutput();
+			const oldTracks = prevDocument.getTracks();
+			const oldOutput = prevDocument.getOutput();
 
 			this.document = new EditDocument(cloned);
 			this.isBatchingEvents = true;
-			await this.applyGranularChanges(cloned, oldTracks, oldOutput);
-			this.updateTotalDuration();
-			this.isBatchingEvents = false;
+			try {
+				await this.applyGranularChanges(cloned, oldTracks, oldOutput);
+				this.updateTotalDuration();
+			} catch (error) {
+				// A failure halfway leaves the document swapped and the event batch
+				// open; put the old document back and let the caller see the error.
+				this.document = prevDocument;
+				this.lastResolved = prevLastResolved;
+				throw error;
+			} finally {
+				this.isBatchingEvents = false;
+			}
 			this.emitEditChanged("loadEdit:granular");
 			return;
 		}
