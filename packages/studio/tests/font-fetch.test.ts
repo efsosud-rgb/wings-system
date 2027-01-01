@@ -56,6 +56,12 @@ describe("fetchFontBytes (131-A03, 131-A04)", () => {
 		await expect(fetchFontBytes("https://cdn.test/big.ttf")).rejects.toThrow(/too large/i);
 	});
 
+	it("refuses a body larger than the cap when the header does not say so", async () => {
+		// A server can omit (or understate) content-length, so the size is checked again once read.
+		fetchMock.mockResolvedValue(response(ttf(MAX_FONT_BYTES + 1)));
+		await expect(fetchFontBytes("https://cdn.test/big.ttf")).rejects.toThrow(/too large/i);
+	});
+
 	it("refuses a response that is not a font", async () => {
 		const notAFont = new TextEncoder().encode("<html>not a font</html>").buffer as ArrayBuffer;
 		fetchMock.mockResolvedValue(response(notAFont));
