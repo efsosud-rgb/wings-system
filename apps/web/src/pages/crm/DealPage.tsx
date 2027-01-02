@@ -32,8 +32,8 @@ import {
   type ReactNode,
   type RefObject,
 } from 'react';
-import { Link, useParams } from 'react-router-dom';
-import { hasPermission, useSession } from '../../api/auth.js';
+import { Link, useLocation, useParams } from 'react-router-dom';
+import { hasPermission, permissionScope, useSession } from '../../api/auth.js';
 import { CompanyLink } from '../../components/CompanyLink.js';
 import { ApiError } from '../../api/client.js';
 import { useWhatsAppSoon, WHATSAPP_SOON_TEXT } from '../../api/whatsapp.js';
@@ -59,11 +59,13 @@ import {
   type LoadedLead,
 } from '../../api/leads.js';
 import { Icon, type IconName } from '../../components/Icon.js';
+import { ContactOptOutStrip } from './ContactOptOutStrip.js';
 import { LoadFailure } from '../../components/LoadFailure.js';
 import { failureReason } from '../../lib/failure.js';
 import { CallPanel } from './CallPanel.js';
 import { CompanyResearchPanel } from './CompanyResearchPanel.js';
 import { CopyButton } from './CopyButton.js';
+import { LeadContactEditor } from './LeadContactEditor.js';
 import { DealSummary } from './DealSummary.js';
 import { DealTabs, type View } from './DealTabs.js';
 import {
@@ -212,6 +214,11 @@ export function DealPage() {
           </div>
           <div className="crm-stack is-center">
             <SuspectStrip lead={data.lead} canWrite={canWrite} />
+            <ContactOptOutStrip
+              leadId={data.lead.id}
+              canWrite={canWrite}
+              canRevoke={permissionScope(session.data, 'leads.assign') === 'all'}
+            />
             <FirstContactStrip data={data} canWrite={canWrite} onAct={act} />
             <DealSummary lead={data.lead} canWrite={canWrite} />
             <NextPanel data={data} canWrite={canWrite} onAct={act} />
@@ -278,6 +285,8 @@ function Head({
   canAssign: boolean;
 }) {
   const { lead } = data;
+  // Opened from the Central WhatsApp: back to the same conversation, with its filters.
+  const back = (useLocation().state as { back?: unknown } | null)?.back;
   const stages = useStages(lead.pipeline ?? '');
   const update = useUpdateLead(lead.id);
   const [losing, setLosing] = useState(false);
@@ -295,12 +304,18 @@ function Head({
   return (
     <header className="crm-deal-head">
       <div className="crm-deal-title">
-        <Link
-          className="crm-btn is-quiet is-small"
-          to={`/crm-vendas/negociacoes?funil=${lead.pipeline ?? 'expansao'}`}
-        >
-          ‹ Negociações
-        </Link>
+        {typeof back === 'string' && back.startsWith('/crm-vendas/whatsapp') ? (
+          <Link className="crm-btn is-quiet is-small" to={back}>
+            ‹ Voltar à conversa
+          </Link>
+        ) : (
+          <Link
+            className="crm-btn is-quiet is-small"
+            to={`/crm-vendas/negociacoes?funil=${lead.pipeline ?? 'expansao'}`}
+          >
+            ‹ Negociações
+          </Link>
+        )}
         <DealName lead={lead} canWrite={canWrite} />
         {lead.work.won === true && <span className="crm-status is-won">Ganha</span>}
         {lead.work.won === false && (
@@ -1285,6 +1300,7 @@ function ContactPanel({
           </button>
         )}
       </h2>
+      {canWrite && <LeadContactEditor lead={lead} />}
       {lead.contacts.length === 0 && (
         <div className="crm-stack" style={{ gap: 2 }}>
           <div className="crm-sub">A pessoa da negociação</div>

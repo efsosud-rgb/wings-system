@@ -13,6 +13,8 @@ export interface Mail {
   subject: string;
   text: string;
   html: string;
+  /** Files that go with it (the CRM's free-text e-mail). */
+  attachments?: { filename: string; contentType: string; content: Buffer }[];
 }
 
 export interface Mailer {
@@ -51,6 +53,7 @@ export function createMailer(env: Env, log?: { info: (msg: string) => void }): M
         subject: mail.subject,
         text: mail.text,
         html: mail.html,
+        attachments: mail.attachments,
       });
       // Delivery evidence without personal data: no recipient address is
       // logged, only what the SMTP server answered.
@@ -84,9 +87,9 @@ function layout(
     ${
       action
         ? `<p style="margin:24px 0">
-      <a href="${action.link}" style="background:#e95228;color:#fff;text-decoration:none;padding:12px 20px;border-radius:6px;font-weight:600;font-size:14px;display:inline-block">${action.cta}</a>
+      <a href="${escapeHtml(action.link)}" style="background:#e95228;color:#fff;text-decoration:none;padding:12px 20px;border-radius:6px;font-weight:600;font-size:14px;display:inline-block">${action.cta}</a>
     </p>
-    <p style="color:#737373;font-size:12px;line-height:1.5">Se o botão não funcionar, copie e cole este endereço no navegador:<br>${action.link}</p>`
+    <p style="color:#737373;font-size:12px;line-height:1.5">Se o botão não funcionar, copie e cole este endereço no navegador:<br>${escapeHtml(action.link)}</p>`
         : ''
     }
   </div>
@@ -109,7 +112,7 @@ Se você não esperava este e-mail, avise o RH.`;
     text,
     html: layout(
       'Defina sua senha de acesso',
-      `Olá, ${args.name}.`,
+      `Olá, ${escapeHtml(args.name)}.`,
       `Sua conta no Wings System foi criada. O link abaixo expira em ${args.days} dias e só pode ser usado uma vez.`,
       { link: args.link, cta: 'Definir senha' },
     ),
@@ -132,7 +135,7 @@ Se não foi você, ignore este e-mail — sua senha atual continua valendo.`;
     text,
     html: layout(
       'Redefinição de senha',
-      `Olá, ${args.name}.`,
+      `Olá, ${escapeHtml(args.name)}.`,
       `Recebemos um pedido para redefinir sua senha. O link expira em ${args.minutes} minutos e só pode ser usado uma vez. Se não foi você, ignore este e-mail.`,
       { link: args.link, cta: 'Redefinir senha' },
     ),

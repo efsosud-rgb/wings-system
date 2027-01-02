@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import type { InstagramMiss, ProspectInstagramRef } from './instagram-discovery.js';
 import { LEAD_NAME_MAX } from './leads.js';
 
 /**
@@ -141,7 +142,11 @@ export const prospectUpdateSchema = z
 export type ProspectUpdateInput = z.infer<typeof prospectUpdateSchema>;
 
 /** Enriquecer: the company's site as the live result showed it; the URL itself is never stored. */
-export const prospectEnrichSchema = z.object({ website: z.url().max(2000) });
+export const prospectEnrichSchema = z.object({
+  website: z.url().max(2000),
+  /** t086: the search item's `instagramFind` ticket, so the click can also try Meta and the web. */
+  findTicket: z.string().max(2000).optional(),
+});
 
 /**
  * Criar lead, after the first contact: what the company said, not what Google shows. Phone or
@@ -155,6 +160,7 @@ export const prospectLeadSchema = z
     phone: optionalText(30),
     email: optionalText(200),
     instagram: optionalText(200),
+    website: optionalText(300),
     notes: optionalText(2000),
     whatsappOptIn: z.boolean({ error: 'Diga se aceitou receber WhatsApp' }),
     stageId: z.uuid().optional().or(z.literal('')),
@@ -169,6 +175,48 @@ export type ProspectLeadInput = z.infer<typeof prospectLeadSchema>;
 
 /** The title of the follow-up task Criar lead opens when a return was agreed. */
 export const PROSPECT_FOLLOW_UP_TITLE = 'Retorno combinado na prospecção';
+
+/** The follow-up task when no return was agreed: the owner is due to call back the next day. */
+export const PROSPECT_DEFAULT_FOLLOW_UP_TITLE = 'Primeiro retorno da prospecção';
+export const PROSPECT_DEFAULT_FOLLOW_UP_HOURS = 24;
+
+/** The entry stage of a lead made from a prospect: nobody spoke to the company in the system yet. */
+export const PROSPECT_LEAD_STAGE = 'Sem contato';
+
+/**
+ * Whether Criar lead starts with Google's name, phone and site in the form. OFF until Eric decides
+ * (DUVIDAS.md of t087, `docs/crm/prospeccao.md`): the rule is "only the place_id of Google is kept",
+ * and a seller who saves without editing would put Maps data in the lead. Turning it on is this
+ * line plus the rule, `docs/crm/prospeccao.md` and the "nothing from Google is stored" tests.
+ */
+export const PROSPECT_LEAD_PREFILL_FROM_GOOGLE = false;
+
+/**
+ * What the Criar lead form starts with: what the company's own site showed (e-mail, Instagram)
+ * and the @ of the search row when that @ also came from the company's own site, which are ours;
+ * the company's name, phone and site from the live Google answer only when `fromGoogle` (see
+ * above). The @ that Google's site field showed (`INSTAGRAM_FROM_GOOGLE_SITE`) is Google's data
+ * like the rest: it stays a line of the search, never a value of the form. Every field stays
+ * editable, nothing is sent until the seller confirms the form, and a value nobody gave stays
+ * empty, never guessed.
+ */
+export function prospectLeadDefaults(
+  place: Pick<PlaceResult, 'name' | 'phone' | 'website'> | null,
+  enrichment: ProspectEnrichment,
+  instagram: Pick<ProspectInstagramRef, 'username' | 'source'> | null = null,
+  fromGoogle: boolean = PROSPECT_LEAD_PREFILL_FROM_GOOGLE,
+) {
+  const text = (value: string | null | undefined) => value?.trim() ?? '';
+  const google = fromGoogle ? place : null;
+  const ownRow = instagram?.source === PROSPECT_ENRICHMENT_SOURCE ? instagram : null;
+  return {
+    companyName: text(google?.name),
+    phone: text(google?.phone),
+    email: text(enrichment.email?.value),
+    instagram: text(enrichment.instagram?.value) || (ownRow ? `@${ownRow.username}` : ''),
+    website: /^https?:\/\//i.test(text(google?.website)) ? text(google?.website) : '',
+  };
+}
 
 /**
  * How the seller will approach the company. No WhatsApp: a prospecting company gets WhatsApp from
@@ -226,9 +274,25 @@ export const ICP_WEIGHT_KEYS = [
   'website',
   'instagram',
   'multiUnit',
+  'igFollowers10k',
+  'igFollowers1k',
+  'igActive30d',
+  'igPosts100',
+  'igEngagement1pct',
+  'igComments5',
 ] as const;
 export type IcpWeightKey = (typeof ICP_WEIGHT_KEYS)[number];
 export type IcpWeights = Record<IcpWeightKey, number>;
+
+/** The criteria read from Instagram's Business Discovery (docs/prospeccao/instagram.md §6.3). */
+export const ICP_INSTAGRAM_KEYS = [
+  'igFollowers10k',
+  'igFollowers1k',
+  'igActive30d',
+  'igPosts100',
+  'igEngagement1pct',
+  'igComments5',
+] as const satisfies readonly IcpWeightKey[];
 
 export const ICP_WEIGHT_LABELS: Record<IcpWeightKey, string> = {
   rating45: 'Nota ≥ 4,5',
@@ -239,8 +303,15 @@ export const ICP_WEIGHT_LABELS: Record<IcpWeightKey, string> = {
   website: 'Tem site',
   instagram: 'Instagram achado no site',
   multiUnit: 'Mesmo nome em mais de um endereço',
+  igFollowers10k: 'Instagram: seguidores ≥ 10.000',
+  igFollowers1k: 'Instagram: seguidores ≥ 1.000',
+  igActive30d: 'Instagram: 4 ou mais posts em 30 dias',
+  igPosts100: 'Instagram: 100 ou mais posts',
+  igEngagement1pct: 'Instagram: engajamento ≥ 1%',
+  igComments5: 'Instagram: média ≥ 5 comentários por post',
 };
 
+/** Proposals without a market source, to calibrate in the pilot (§6.3). */
 export const DEFAULT_ICP_WEIGHTS: IcpWeights = {
   rating45: 2,
   rating42: 1,
@@ -250,14 +321,28 @@ export const DEFAULT_ICP_WEIGHTS: IcpWeights = {
   website: 1,
   instagram: 1,
   multiUnit: 2,
+  igFollowers10k: 2,
+  igFollowers1k: 1,
+  igActive30d: 2,
+  igPosts100: 1,
+  igEngagement1pct: 2,
+  igComments5: 1,
 };
 
+const weight = z.number().int().min(0).max(10);
+
 export const prospectingIcpSchema = z.object({
+  // The Instagram weights came later: a saved row without them reads their defaults instead of
+  // failing whole (which would drop the exclusion list with it).
   weights: z.object(
-    Object.fromEntries(ICP_WEIGHT_KEYS.map((k) => [k, z.number().int().min(0).max(10)])) as Record<
-      IcpWeightKey,
-      z.ZodNumber
-    >,
+    Object.fromEntries(
+      ICP_WEIGHT_KEYS.map((k) => [
+        k,
+        (ICP_INSTAGRAM_KEYS as readonly string[]).includes(k)
+          ? weight.default(DEFAULT_ICP_WEIGHTS[k])
+          : weight,
+      ]),
+    ) as Record<IcpWeightKey, typeof weight>,
   ),
   /** Big chains already franchised: a result whose name holds one of these is hidden. */
   excludedNames: z.array(z.string().trim().min(2).max(80)).max(300),
@@ -272,26 +357,147 @@ export interface IcpInput {
   multiUnit: boolean;
 }
 
-/** The ICP score, computed on every answer and never stored; each reason is a weight that counted. */
+/**
+ * What Business Discovery said about the company's account, as the score reads it. Null fields are
+ * "no data" (Meta did not send them), never zero. Averages are × 1000, integers.
+ */
+export interface InstagramIcpMetrics {
+  followers: number | null;
+  posts: number | null;
+  postsLast30d: number | null;
+  avgLikesMilli: number | null;
+  avgCommentsMilli: number | null;
+}
+
+export interface IcpScore {
+  /** 0 to 100: points earned over the points possible. */
+  score: number;
+  earned: number;
+  possible: number;
+  /** Each criterion that counted, with its weight. */
+  reasons: string[];
+  /** Instagram criteria left out of both sides for lack of data. */
+  noData: string[];
+}
+
+/** Bands of one measure: only the highest that holds counts, and only the highest weight is possible. */
+const BANDS: IcpWeightKey[][] = [
+  ['rating45', 'rating42'],
+  ['reviews500', 'reviews200', 'reviews50'],
+  ['website'],
+  ['instagram'],
+  ['multiUnit'],
+];
+const INSTAGRAM_BANDS: IcpWeightKey[][] = [
+  ['igFollowers10k', 'igFollowers1k'],
+  ['igActive30d'],
+  ['igPosts100'],
+  ['igEngagement1pct'],
+  ['igComments5'],
+];
+
+/** Which Instagram bands have data, and the key that holds in each (null: none holds). */
+function instagramHits(m: InstagramIcpMetrics): Map<IcpWeightKey[], IcpWeightKey | null> {
+  const out = new Map<IcpWeightKey[], IcpWeightKey | null>();
+  const [followers, active, posts, engagement, comments] = INSTAGRAM_BANDS as [
+    IcpWeightKey[],
+    IcpWeightKey[],
+    IcpWeightKey[],
+    IcpWeightKey[],
+    IcpWeightKey[],
+  ];
+  if (m.followers !== null)
+    out.set(
+      followers,
+      m.followers >= 10_000 ? 'igFollowers10k' : m.followers >= 1_000 ? 'igFollowers1k' : null,
+    );
+  if (m.postsLast30d !== null) out.set(active, m.postsLast30d >= 4 ? 'igActive30d' : null);
+  if (m.posts !== null) out.set(posts, m.posts >= 100 ? 'igPosts100' : null);
+  // Engagement: likes plus comments per post over followers. Hidden likes are no data (§6.2).
+  if (m.followers !== null && m.followers > 0 && m.avgLikesMilli !== null) {
+    const perPostMilli = m.avgLikesMilli + (m.avgCommentsMilli ?? 0);
+    out.set(engagement, perPostMilli * 100 >= m.followers * 1000 ? 'igEngagement1pct' : null);
+  }
+  if (m.avgCommentsMilli !== null)
+    out.set(comments, m.avgCommentsMilli >= 5_000 ? 'igComments5' : null);
+  return out;
+}
+
+/**
+ * The ICP score from 0 to 100 (docs/prospeccao/instagram.md §6.3): points earned over points
+ * possible. Google's criteria always count on both sides, as before; an Instagram criterion counts
+ * only when Business Discovery gave its data, so a missing one never reads as zero, and a company
+ * without a known business account is scored on Google alone. Computed on every answer, never stored.
+ */
 export function icpScore(
   input: IcpInput,
   weights: IcpWeights = DEFAULT_ICP_WEIGHTS,
-): { score: number; reasons: string[] } {
-  const hits: IcpWeightKey[] = [];
+  instagram: InstagramIcpMetrics | null = null,
+): IcpScore {
   const rating = input.rating ?? 0;
   const reviews = input.reviews ?? 0;
-  if (rating >= 4.5) hits.push('rating45');
-  else if (rating >= 4.2) hits.push('rating42');
-  if (reviews >= 500) hits.push('reviews500');
-  else if (reviews >= 200) hits.push('reviews200');
-  else if (reviews >= 50) hits.push('reviews50');
-  if (input.hasWebsite) hits.push('website');
-  if (input.hasInstagram) hits.push('instagram');
-  if (input.multiUnit) hits.push('multiUnit');
-  const counted = hits.filter((k) => weights[k] > 0);
+  const hits = new Map<IcpWeightKey[], IcpWeightKey | null>([
+    [BANDS[0]!, rating >= 4.5 ? 'rating45' : rating >= 4.2 ? 'rating42' : null],
+    [
+      BANDS[1]!,
+      reviews >= 500
+        ? 'reviews500'
+        : reviews >= 200
+          ? 'reviews200'
+          : reviews >= 50
+            ? 'reviews50'
+            : null,
+    ],
+    [BANDS[2]!, input.hasWebsite ? 'website' : null],
+    [BANDS[3]!, input.hasInstagram ? 'instagram' : null],
+    [BANDS[4]!, input.multiUnit ? 'multiUnit' : null],
+  ]);
+  const google = tally(hits, weights, { earned: 0, possible: 0, reasons: [] });
+  return withInstagram(
+    { score: scoreOf(google.earned, google.possible), ...google, noData: [] },
+    weights,
+    instagram,
+  );
+}
+
+const scoreOf = (earned: number, possible: number) =>
+  possible > 0 ? Math.round((100 * earned) / possible) : 0;
+
+function tally(
+  hits: Map<IcpWeightKey[], IcpWeightKey | null>,
+  weights: IcpWeights,
+  base: { earned: number; possible: number; reasons: string[] },
+) {
+  let { earned, possible } = base;
+  const reasons = [...base.reasons];
+  for (const [band, hit] of hits) {
+    possible += Math.max(...band.map((k) => weights[k]));
+    if (hit && weights[hit] > 0) {
+      earned += weights[hit];
+      reasons.push(`${ICP_WEIGHT_LABELS[hit]} (+${weights[hit]})`);
+    }
+  }
+  return { earned, possible, reasons };
+}
+
+/**
+ * A Google score with the Instagram part added (the screen does this when Business Discovery
+ * answers, after the search). Without a business account's numbers the score is unchanged.
+ */
+export function withInstagram(
+  google: IcpScore,
+  weights: IcpWeights,
+  instagram: InstagramIcpMetrics | null,
+): IcpScore {
+  if (!instagram) return google;
+  const hits = instagramHits(instagram);
+  const total = tally(hits, weights, google);
   return {
-    score: counted.reduce((sum, k) => sum + weights[k], 0),
-    reasons: counted.map((k) => `${ICP_WEIGHT_LABELS[k]} (+${weights[k]})`),
+    score: scoreOf(total.earned, total.possible),
+    ...total,
+    noData: INSTAGRAM_BANDS.filter((band) => !hits.has(band)).flatMap((band) =>
+      band.filter((k) => weights[k] > 0).map((k) => ICP_WEIGHT_LABELS[k]),
+    ),
   };
 }
 
@@ -335,9 +541,50 @@ export interface ProspectingUsage {
   month: { searches: number; searchLimit: number; details: number; detailsLimit: number };
 }
 
+// --- retention ----------------------------------------------------------------
+
+/**
+ * How long our own data is kept without an update: a reservation (and a contact) then goes back
+ * to free as `descartado`, and what the company's site showed is cleared from a prospect that
+ * did not become a lead. The enrichment's 180 days are a default still to be checked with the
+ * lawyer (docs/crm/prospeccao.md).
+ */
+export const DEFAULT_PROSPECTING_RETENTION = {
+  reservedDays: 30,
+  contactedDays: 90,
+  enrichmentDays: 180,
+} as const;
+
+const days = (min: number, max: number) =>
+  z.number().int().min(min, `De ${min} a ${max} dias`).max(max, `De ${min} a ${max} dias`);
+
+export const prospectingRetentionSchema = z.object({
+  reservedDays: days(7, 365),
+  contactedDays: days(7, 365),
+  enrichmentDays: days(30, 730),
+});
+export type ProspectingRetention = z.infer<typeof prospectingRetentionSchema>;
+
+const DAY_MS = 86_400_000;
+
+/** When a held prospect goes back to free if nobody touches it; null for a status that holds nothing. */
+export function reservationExpiresAt(
+  prospect: { status: ProspectStatus; updatedAt: string },
+  retention: ProspectingRetention,
+): Date | null {
+  const holdDays =
+    prospect.status === 'reservado'
+      ? retention.reservedDays
+      : prospect.status === 'contatado'
+        ? retention.contactedDays
+        : null;
+  return holdDays === null ? null : new Date(Date.parse(prospect.updatedAt) + holdDays * DAY_MS);
+}
+
 export interface ProspectingSettings {
   icp: ProspectingIcp;
   quota: ProspectingQuota;
+  retention: ProspectingRetention;
   updatedAt: string | null;
 }
 
@@ -402,8 +649,10 @@ export function missingFields(place: PlaceResult): ProspectMissingField[] {
 }
 
 /**
- * Hosts that are not the company's own site (a profile, a link page, a delivery app): two
- * companies "sharing" one of these are not the same company, so it never marks a duplicate.
+ * Hosts that are not the company's own site (a profile, a link page, a delivery app, a marketplace,
+ * a booking agenda): two companies "sharing" one of these are not the same company, so it never
+ * marks a duplicate, and nothing is read or guessed from it (t090: the Instagram finder would
+ * otherwise hand back the platform's own @).
  */
 const SHARED_HOSTS = [
   'instagram.com',
@@ -416,6 +665,26 @@ const SHARED_HOSTS = [
   'google.com',
   'business.site',
   'ifood.com.br',
+  'rappi.com.br',
+  'rappi.com',
+  'ubereats.com',
+  'anota.ai',
+  'aiqfome.com',
+  'keeta.com',
+  '99app.com',
+  'doctoralia.com.br',
+  'doctoralia.com',
+  'shopee.com.br',
+  'shopee.com',
+  'mercadolivre.com.br',
+  'mercadolibre.com',
+  'amazon.com.br',
+  'olx.com.br',
+  'booksy.com',
+  'trinks.com',
+  'tripadvisor.com.br',
+  'tripadvisor.com',
+  'booking.com',
   'goo.gl',
   'bit.ly',
   'tiktok.com',
@@ -440,7 +709,15 @@ export function siteDomain(url: string | null | undefined): string | null {
 }
 
 export interface ProspectSearchItem extends PlaceResult {
-  icp: { score: number; reasons: string[] };
+  icp: IcpScore;
+  /** The company's Instagram when known (its site, or Google's site field), for the discovery. */
+  instagram: ProspectInstagramRef | null;
+  /** t086: the ticket of the Instagram finder, while there is no @ and the finder has not tried. */
+  instagramFind: string | null;
+  /** t086: the same ticket kept after the finder answers, so Enriquecer can save the @ it found. */
+  enrichTicket: string | null;
+  /** t086: the finder tried and found no @; why, per path, and when. */
+  instagramMiss: InstagramMiss | null;
   /** Fields Google did not give: an incomplete record, flagged, never filled in. */
   missing: ProspectMissingField[];
   tags: ProspectTag[];
@@ -457,8 +734,23 @@ export interface ProspectSearchResponse {
   callsSpent: number;
   /** Results left out, so the list never reads as all Google had. */
   hidden: { excluded: number; filtered: number; heldByOthers: number; repeated: number };
+  /** In a sweep, the places Google did not answer (their calls still count): the list is partial. */
+  failedPlaces: { place: string; code: PlacesErrorCode }[];
   usage: ProspectingUsage;
 }
+
+export type PlacesErrorCode =
+  'timeout' | 'unavailable' | 'key_invalid' | 'quota_exceeded' | 'bad_request' | 'not_found';
+
+/** Why a place did not answer, as the screen says it. */
+export const PLACES_ERROR_LABELS: Record<PlacesErrorCode, string> = {
+  timeout: 'o Google demorou demais',
+  unavailable: 'o Google não respondeu',
+  key_invalid: 'o Google recusou a chave',
+  quota_exceeded: 'limite de uso do Google',
+  bad_request: 'pedido recusado pelo Google',
+  not_found: 'não encontrado no Google',
+};
 
 export interface ProspectEnrichedValue {
   value: string;
@@ -537,10 +829,12 @@ export type ProspectPlaceResponse =
 
 export interface ProspectEnrichResponse {
   prospect: Prospect;
-  /** Pages actually read (robots.txt allowing), at most 2. */
+  /** Pages actually read (robots.txt allowing), at most 3. */
   pagesRead: number;
   /** Why a page was not read, in Portuguese, when one was not. */
   skipped: string[];
+  /** t086: with a finder ticket and no @ found by any path, why, one sentence per path. */
+  instagramReasons?: string[];
 }
 
 // --- WhatsApp opt-in ----------------------------------------------------------
@@ -560,7 +854,9 @@ export function whatsappOptInMissing(lead: {
   consentSource: string | null;
 }): boolean {
   return (
-    (lead.source === 'google_places' || lead.consentSource === 'prospeccao') &&
+    (lead.source === 'google_places' ||
+      lead.source === 'instagram_colagem' ||
+      lead.consentSource === 'prospeccao') &&
     lead.legalBasis !== 'consent'
   );
 }

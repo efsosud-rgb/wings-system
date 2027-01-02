@@ -13,7 +13,7 @@ import {
   stripUtms,
   type CampaignDraft,
 } from '@wings/shared';
-import { and, eq, inArray } from 'drizzle-orm';
+import { and, eq, inArray, sql } from 'drizzle-orm';
 import type { Database } from '../../db/client.js';
 import {
   adAccounts,
@@ -39,8 +39,10 @@ import {
 } from './ad-tree.js';
 import {
   addAdsPayloadHash,
+  claimWithinCeiling,
   draftPayloadHash,
   engageKillSwitch,
+  recordCommitment,
   releaseReservation,
 } from './budget-guard.js';
 import {
@@ -69,7 +71,9 @@ import type { ObjectStorage } from '../../lib/storage/index.js';
  *
  *   1. a person approved this exact change (payload hash matches);
  *   2. the kill switch is off;
- *   3. the budget period still has room for the reserved exposure;
+ *   3. the budget period still has room for this change's own delta, on top
+ *      of what is really running, judged under the period lock in the same
+ *      transaction that claims the change (`claimWithinCeiling`);
  *   4. the platform still looks the way the approval assumed — or, for a
  *      campaign being created, the stored draft is still the one approved and
  *      no campaign of that name has appeared in the meantime;
@@ -92,6 +96,7 @@ export type ExecutionRefusal =
   | 'cap_no_longer_allows'
   | 'platform_drift'
   | 'already_executed'
+  | 'reservation_missing'
   | 'writes_disabled'
   | 'wrong_account'
   | 'reconciliation_stale'
@@ -131,6 +136,10 @@ export async function executeApprovedChange(
   options: ExecuteOptions = {},
 ): Promise<ExecutionResult> {
   const now = options.now ?? new Date();
+  // The run's own clock, moved on by the time really spent: when a platform
+  // answer arrived, on the same clock as `now` (tests fix it).
+  const startedMs = Date.now();
+  const clock = () => new Date(now.getTime() + Date.now() - startedMs);
 
   const refuse = (reason: ExecutionRefusal, message: string): ExecutionResult => ({
     ok: false,
@@ -379,11 +388,11 @@ export async function executeApprovedChange(
     if (preflight.status === 'rejected') preflightRejection = preflight;
   }
 
-  // Claimed atomically: two clicks (or two people) on Executar at once must
-  // not both get past this line and send the same write twice.
-  if (!(await claimForExecution(db, change.id))) {
-    return refuse('already_executed', 'Esta alteração já está sendo executada.');
-  }
+  // Claimed atomically, with this change's delta judged against the ceilings
+  // at this instant: two clicks (or two people) on Executar at once must not
+  // both get past this line, and neither may two changes that only fit alone.
+  const claim = await claimForExecution(db, change.id, now);
+  if (claim) return refuse(claim.reason, claim.message);
 
   // Record the attempt before making it, so an interrupted process still
   // leaves evidence that something may have gone out.
@@ -499,12 +508,15 @@ export async function executeApprovedChange(
         }
       }
     } else if (campaign) {
+      // Stamped with the moment the platform's answer arrived, not the click:
+      // a reconciliation that began before it read the old budget, and must
+      // not write that back over this one (`syncCampaigns`).
       await db
         .update(adCampaigns)
         .set({
           dailyBudgetCents: outcome.campaign.dailyBudgetCents ?? 0,
           status: outcome.campaign.status,
-          lastSyncedAt: now,
+          lastSyncedAt: clock(),
           updatedAt: now,
         })
         .where(eq(adCampaigns.id, campaign.id));
@@ -521,10 +533,18 @@ export async function executeApprovedChange(
       })
       .where(eq(adExecutions.id, execution.id));
 
-    await db
-      .update(adChangeRequests)
-      .set({ status: 'executed', executedAt: new Date() })
-      .where(eq(adChangeRequests.id, change.id));
+    // The mirror already shows the write; leaving the count of reservations
+    // and storing the new figure happen together, under the period lock.
+    await db.transaction(async (tx) => {
+      await tx.execute(
+        sql`select id from ad_budget_periods where id = ${change.budgetPeriodId} for update`,
+      );
+      await tx
+        .update(adChangeRequests)
+        .set({ status: 'executed', executedAt: new Date() })
+        .where(eq(adChangeRequests.id, change.id));
+      await recordCommitment(tx, account, change.budgetPeriodId, now);
+    });
 
     await writeAudit(db, {
       actorEmployeeId: options.actorEmployeeId ?? null,
@@ -925,9 +945,8 @@ async function executeAddAds(
   if (!media.ok) return refuse(media.reason, media.message);
 
   // Claimed atomically: a second click sends nothing.
-  if (!(await claimForExecution(db, change.id))) {
-    return refuse('already_executed', 'Esta alteração já está sendo executada.');
-  }
+  const claim = await claimForExecution(db, change.id, now);
+  if (claim) return refuse(claim.reason, claim.message);
 
   const [execution] = await db
     .insert(adExecutions)
@@ -1053,15 +1072,30 @@ async function executeAddAds(
 }
 
 /**
- * Moves an approved change to `executing` only if it is still `approved`, in
- * one statement. The one caller that gets the row back goes on; any other
- * (a double click, a second person) is told it is already running.
+ * Moves an approved change to `executing` only if it is still `approved`, and
+ * only if its delta still fits (`claimWithinCeiling`). The one caller that
+ * gets it goes on; any other (a double click, a second person, a second
+ * change the month no longer has room for) is told why not.
  */
-async function claimForExecution(db: Database, changeRequestId: string): Promise<boolean> {
-  const claimed = await db
-    .update(adChangeRequests)
-    .set({ status: 'executing' })
-    .where(and(eq(adChangeRequests.id, changeRequestId), eq(adChangeRequests.status, 'approved')))
-    .returning({ id: adChangeRequests.id });
-  return claimed.length === 1;
+async function claimForExecution(
+  db: Database,
+  changeRequestId: string,
+  now: Date,
+): Promise<{ reason: ExecutionRefusal; message: string } | null> {
+  const claim = await claimWithinCeiling(db, changeRequestId, now);
+  if (claim.ok) return null;
+  switch (claim.reason) {
+    case 'not_approved':
+      return { reason: 'already_executed', message: claim.message };
+    case 'reservation_missing':
+    case 'kill_switch_engaged':
+      return { reason: claim.reason, message: claim.message };
+    case 'period_not_current':
+      return { reason: 'cap_no_longer_allows', message: claim.message };
+    default:
+      return {
+        reason: 'cap_no_longer_allows',
+        message: `No instante da execução, o orçamento do mês não comporta esta alteração: ${claim.message}`,
+      };
+  }
 }

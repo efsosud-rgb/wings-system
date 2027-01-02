@@ -19,10 +19,17 @@ import {
 } from '@wings/shared';
 import { and, eq, inArray } from 'drizzle-orm';
 import type { Database } from '../../db/client.js';
-import { crmCompanies, employees, leads, waTemplates } from '../../db/schema/index.js';
+import {
+  crmCompanies,
+  employees,
+  leads,
+  waNumberTemplates,
+  waTemplates,
+} from '../../db/schema/index.js';
 import { artFileOf, type ArtFile } from './art.js';
 import {
   buttonsPayload,
+  callPermissionPayload,
   ctaUrlPayload,
   imagePayload,
   templatePayload,
@@ -31,7 +38,13 @@ import {
   type OutgoingPayload,
 } from './graph.js';
 import type { Contact } from './outbox.js';
-import { brandOf, windowOf, type BrandVoice } from './thread.js';
+import {
+  brandOf,
+  callPermissionText,
+  numberWindowOf,
+  windowOf,
+  type BrandVoice,
+} from './thread.js';
 
 /**
  * Which message a template becomes (docs/whatsapp/arte-modelos.md), one rule
@@ -42,6 +55,9 @@ import { brandOf, windowOf, type BrandVoice } from './thread.js';
  *   interactive buttons, one link button as a `cta_url`, the art as the
  *   header. A combination a common message cannot carry goes as the template,
  *   and the screen says why;
+ * - a template with Meta's call-permission request goes, inside the window,
+ *   as Meta's free request (`call_permission`, its standard text): a common
+ *   message would lose the request, and the template would be charged;
  * - outside the window the approved template goes: its `_arte` version, with
  *   the art in the header, when the art is registered and that version is
  *   approved; otherwise the first version.
@@ -96,6 +112,24 @@ export const asksCallPermission = (row: Pick<TemplateRow, 'components'>) =>
   );
 const headerFormat = (row: TemplateRow) => componentOf(row, 'HEADER')?.format ?? null;
 
+/**
+ * A part of the template this system does not fill yet, in the words the screen shows; null when
+ * every part goes complete. Sent anyway, it would reach Meta incomplete and be refused (or arrive
+ * cut): so it is refused here, before anything goes.
+ */
+export function unsupportedOf(row: TemplateRow): string | null {
+  const header = componentOf(row, 'HEADER');
+  const format = header?.format?.toUpperCase();
+  if (format === 'VIDEO' || format === 'DOCUMENT' || format === 'LOCATION')
+    return 'O cabeçalho deste modelo é vídeo, documento ou localização, e o sistema ainda não envia esse cabeçalho. Escolha outro modelo.';
+  if (format === 'TEXT' && /\{\{/.test(header?.text ?? ''))
+    return 'O título deste modelo tem um campo variável, e o sistema ainda não preenche o título. Escolha outro modelo.';
+  const buttons = componentOf(row, 'BUTTONS')?.buttons ?? [];
+  if (buttons.some((b) => b.type === 'URL' && /\{\{/.test(b.url ?? '')))
+    return 'O botão de link deste modelo tem uma parte variável, e o sistema ainda não preenche o link. Escolha outro modelo.';
+  return null;
+}
+
 // --- the plan (no database, no Meta) -------------------------------------------------------
 
 export interface PlanInput {
@@ -113,7 +147,7 @@ export interface PlanInput {
 
 /** A common message made from a template, before the art has its Meta id. */
 export interface FreeMessage {
-  kind: 'buttons' | 'cta_url' | 'image' | 'text';
+  kind: 'buttons' | 'call_permission' | 'cta_url' | 'image' | 'text';
   body: string;
   footer: string | null;
   header: { type: 'text'; text: string } | { type: 'image' } | null;
@@ -145,11 +179,13 @@ const refuse = (status: number, error: string, message: string): TemplatePlan =>
 
 export const ART_MISSING_BRAND = 'Cadastre a arte do WhatsApp desta marca (no cadastro da marca).';
 export const ART_MISSING_WINGS =
-  'Cadastre a arte do WhatsApp da Wings (Administração → Clientes, em Wings Company).';
+  'Cadastre a arte do WhatsApp da Wings (Formatação → Clientes, em Wings Company).';
 export const ARTICLE_MISSING =
   'Cadastre o artigo (o/a) desta marca no cadastro dela; por ora vai "da".';
 export const ART_VERSION_PENDING =
   'A versão com arte deste modelo ainda não está aprovada pela Meta: vai sem a arte.';
+export const CALL_REQUEST_FREE =
+  'Dentro das 24 h vai o pedido de ligação da Meta, sem custo, com o texto padrão dele (não o do modelo).';
 
 export function planTemplate(input: PlanInput): TemplatePlan {
   const { request, templates, window, voice, hasArt } = input;
@@ -185,6 +221,9 @@ export function planTemplate(input: PlanInput): TemplatePlan {
         }`,
       );
   }
+
+  const unsupported = unsupportedOf(version);
+  if (unsupported) return refuse(422, 'template_unsupported', unsupported);
 
   // The fields: what the seller typed (names without their article), or what the server knows.
   const body = bodyOf(version);
@@ -254,7 +293,11 @@ export function planTemplate(input: PlanInput): TemplatePlan {
 
   let free: FreeMessage | null = null;
   let reason: string | null = null;
-  if (window.open) {
+  if (window.open && asksCallPermission(version)) {
+    const body = callPermissionText(voice);
+    free = { kind: 'call_permission', body, footer: null, header: null, replies: [], link: null };
+    notices.push(CALL_REQUEST_FREE);
+  } else if (window.open) {
     const converted = toFreeMessage(version, text, hasArt);
     if (typeof converted === 'string') reason = converted;
     else free = converted;
@@ -278,9 +321,10 @@ export function planTemplate(input: PlanInput): TemplatePlan {
       charged: sendAs === 'template' && !(window.open && category === 'UTILITY'),
       reason,
       windowExpiresAt: window.open ? window.expiresAt : null,
-      text,
-      footer: componentOf(version, 'FOOTER')?.text ?? null,
-      buttons,
+      text: free?.kind === 'call_permission' ? free.body : text,
+      footer:
+        free?.kind === 'call_permission' ? null : (componentOf(version, 'FOOTER')?.text ?? null),
+      buttons: free?.kind === 'call_permission' ? [] : buttons,
       withArt: free ? free.header?.type === 'image' : headerFormat(version) === 'IMAGE',
       notices,
       fields,
@@ -400,6 +444,7 @@ export function payloadOf(
       : free.header?.type === 'text'
         ? { type: 'text', text: free.header.text }
         : undefined;
+  if (free.kind === 'call_permission') return callPermissionPayload(free.body);
   const extra = { header, footer: free.footer ?? undefined };
   if (free.kind === 'buttons') return buttonsPayload(free.body, free.replies, extra);
   if (free.kind === 'cta_url' && free.link) return ctaUrlPayload(free.body, free.link, extra);
@@ -427,6 +472,8 @@ export async function templateContextOf(
     contact: Contact | null;
     /** Who sends: their first name fills "Aqui é {{2}}". */
     senderEmployeeId: string | null;
+    /** A work number's chat: its own window (the person's last message to that number). */
+    numberId?: string | null;
   },
   now: Date,
 ): Promise<TemplateContext> {
@@ -448,7 +495,10 @@ export async function templateContextOf(
   return {
     voice,
     art,
-    window: windowOf(target.contact, now),
+    window:
+      target.numberId && target.conversationId
+        ? await numberWindowOf(db, target.conversationId, now)
+        : windowOf(target.contact, now),
     defaults: {
       lead: firstName(lead?.name) || firstName(target.contact?.profileName),
       seller: firstName(sender?.name),
@@ -457,13 +507,34 @@ export async function templateContextOf(
   };
 }
 
-/** The approved rows of a template's family (`x` and `x_arte`) in one language. */
+/**
+ * The approved rows of a template's family (`x` and `x_arte`) in one language: the official
+ * WABA's, or with `numberId` that work number's own.
+ */
 export async function familyTemplates(
   db: Database,
   name: string,
   language: string,
+  numberId: string | null = null,
 ): Promise<TemplateRow[]> {
   const family = waTemplateFamily(name);
+  if (numberId)
+    return db
+      .select({
+        name: waNumberTemplates.name,
+        language: waNumberTemplates.language,
+        category: waNumberTemplates.category,
+        components: waNumberTemplates.components,
+      })
+      .from(waNumberTemplates)
+      .where(
+        and(
+          eq(waNumberTemplates.numberId, numberId),
+          inArray(waNumberTemplates.name, [family, `${family}${WA_ART_SUFFIX}`]),
+          eq(waNumberTemplates.language, language),
+          eq(waNumberTemplates.status, 'APPROVED'),
+        ),
+      );
   return db
     .select({
       name: waTemplates.name,
@@ -487,10 +558,11 @@ export async function planTemplateFor(
   db: Database,
   context: TemplateContext,
   request: PlanInput['request'],
+  numberId: string | null = null,
 ): Promise<TemplatePlan> {
   return planTemplate({
     request,
-    templates: await familyTemplates(db, request.name, request.language),
+    templates: await familyTemplates(db, request.name, request.language, numberId),
     window: context.window,
     voice: context.voice,
     hasArt: context.art !== null,

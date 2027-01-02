@@ -8,7 +8,7 @@ import {
   roles,
 } from '../../db/schema/index.js';
 import { writeAudit } from '../../lib/audit.js';
-import { releaseReservation } from './budget-guard.js';
+import { approveWithinCeiling, releaseReservation, type ApprovalRefusal } from './budget-guard.js';
 import { formatBrl, type Cents } from './platform/money.js';
 
 /**
@@ -280,7 +280,7 @@ async function notify(
 }
 
 export type DecisionRefusal =
-  'not_found' | 'already_decided' | 'approver_not_allowed' | 'payload_changed';
+  'not_found' | 'approver_not_allowed' | 'payload_changed' | ApprovalRefusal;
 
 export type DecisionResult =
   | { ok: true; status: 'approved' | 'rejected' }
@@ -318,11 +318,14 @@ export async function decideApproval(
   });
   if (!approval) return { ok: false, reason: 'not_found', message: 'Solicitação não encontrada.' };
 
-  if (approval.status === 'approved' || approval.status === 'rejected') {
+  if (approval.status !== 'pending' && approval.status !== 'escalated') {
     return {
       ok: false,
       reason: 'already_decided',
-      message: 'Esta solicitação já foi decidida.',
+      message:
+        approval.status === 'expired'
+          ? 'Esta solicitação expirou sem decisão. Faça um pedido novo.'
+          : 'Esta solicitação já foi decidida.',
     };
   }
 
@@ -355,25 +358,47 @@ export async function decideApproval(
     };
   }
 
-  await db
-    .update(adApprovalRequests)
-    .set({
-      status: input.decision,
-      decidedAt: now,
-      decidedBy: input.approverEmployeeId,
-      decisionReason: input.reason ?? null,
-    })
-    .where(eq(adApprovalRequests.id, approval.id));
-
-  if (input.decision === 'approved') {
-    await db
-      .update(adChangeRequests)
-      .set({ status: 'approved', decidedAt: now, decidedBy: input.approverEmployeeId })
-      .where(eq(adChangeRequests.id, change.id));
-  } else {
-    // Rejection frees the reserved exposure for other changes.
-    await releaseReservation(db, change.id, 'rejected', input.approverEmployeeId);
-  }
+  // One decision wins (T-4). Approve, reject and the expiry job each move the
+  // change only from `pending_approval`, under the period lock, so a second
+  // decision at the same instant finds it already moved and changes nothing.
+  // Approving also judges the change against the commitment worked out now,
+  // the same number its request and its execution are judged by.
+  const decided = await db.transaction(async (tx) => {
+    if (input.decision === 'approved') {
+      const moved = await approveWithinCeiling(tx, change.id, input.approverEmployeeId, now);
+      if (!moved.ok) return moved;
+    } else {
+      // Rejection frees the reserved exposure for other changes.
+      const released = await releaseReservation(
+        tx,
+        change.id,
+        'rejected',
+        input.approverEmployeeId,
+        {
+          from: ['pending_approval'],
+          now,
+        },
+      );
+      if (!released) {
+        return {
+          ok: false as const,
+          reason: 'already_decided' as const,
+          message: 'Esta solicitação já foi decidida ou expirou.',
+        };
+      }
+    }
+    await tx
+      .update(adApprovalRequests)
+      .set({
+        status: input.decision,
+        decidedAt: now,
+        decidedBy: input.approverEmployeeId,
+        decisionReason: input.reason ?? null,
+      })
+      .where(eq(adApprovalRequests.id, approval.id));
+    return { ok: true as const };
+  });
+  if (!decided.ok) return decided;
 
   await writeAudit(db, {
     actorEmployeeId: input.approverEmployeeId,

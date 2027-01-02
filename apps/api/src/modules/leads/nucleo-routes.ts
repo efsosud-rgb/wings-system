@@ -15,12 +15,13 @@ import {
   leadContactLinkSchema,
   leadDealUpdateSchema,
   leadListQuerySchema,
+  normalizeBrazilianPhone,
   type CrmBrand,
 } from '@wings/shared';
-import { eq, sql } from 'drizzle-orm';
+import { sql } from 'drizzle-orm';
 import type { FastifyPluginAsync } from 'fastify';
 import { z } from 'zod';
-import { employees, leads } from '../../db/schema/index.js';
+import { leads } from '../../db/schema/index.js';
 import { writeAudit } from '../../lib/audit.js';
 import { canChangeLeadOwner, leadInScope, leadOwnerFilter, type LeadPermission } from './access.js';
 import { addActivity } from './activities.js';
@@ -33,6 +34,7 @@ import {
   contactsOfCompany,
   duplicateCompanies,
   duplicateContacts,
+  findContact,
   findOrCreateCompany,
   findOrCreateContact,
   leadsOfCompany,
@@ -42,14 +44,15 @@ import {
   listContacts,
   mergeCompanies,
   mergeContacts,
+  numberInAttendance,
   unlinkContact,
   updateCompany,
   updateContact,
 } from './contacts.js';
 import { exportLeads, previewImport, runImport } from './csv.js';
-import type { Executor } from './crm.js';
+import { assignableOwner, type Executor } from './crm.js';
 import { brandsOnSale, changeDeal, createBrand, listBrands, setBrandOnSale } from './deal.js';
-import { loadLead } from './service.js';
+import { loadLead, NUMBER_IN_ATTENDANCE_REPLY } from './service.js';
 
 const idParam = z.object({ id: z.uuid() });
 const twoIds = z.object({ id: z.uuid(), contactId: z.uuid() });
@@ -119,6 +122,27 @@ export const nucleoRoutes: FastifyPluginAsync = async (app) => {
         : 'Já existe uma empresa com este nome ou CNPJ em outra negociação. Peça a um Admin para ligá-la.',
   });
 
+  /**
+   * A seller's deal does not take, as a contact, a number Sofia or the team is attending with no
+   * deal yet: the next message would carry the conversation to that deal (WA-03).
+   */
+  async function attendedFor(own: string | undefined, phone: string | null | undefined) {
+    const normalized = normalizeBrazilianPhone(phone);
+    return own !== undefined && normalized !== null && (await numberInAttendance(db, normalized));
+  }
+  /**
+   * The same for a typed contact: its phone, or the phone of the contact its e-mail already names,
+   * which `findOrCreateContact` would fill or link. Asked before anything is written.
+   */
+  async function typedAttendedFor(
+    own: string | undefined,
+    typed: { email?: string | null; phone?: string | null },
+  ) {
+    if (own === undefined) return false;
+    if (await attendedFor(own, typed.phone)) return true;
+    return attendedFor(own, (await findContact(db, typed))?.phone);
+  }
+
   // --- contacts ---------------------------------------------------------------------------
 
   app.get('/crm/contacts', read, async (request, reply) => {
@@ -140,6 +164,8 @@ export const nucleoRoutes: FastifyPluginAsync = async (app) => {
     if (!body.success) return reply.status(400).send(invalid(body.error.issues[0]?.message));
     const actor = request.session.actor.employeeId;
     const own = ownScope(request, 'leads.write');
+    if (await typedAttendedFor(own, body.data))
+      return reply.status(409).send(NUMBER_IN_ATTENDANCE_REPLY);
     const companyId = await resolveCompany(body.data, actor, own);
     if (companyId === 'not_found')
       return reply.status(400).send(invalid('Empresa não encontrada.'));
@@ -188,6 +214,12 @@ export const nucleoRoutes: FastifyPluginAsync = async (app) => {
     const own = ownScope(request, 'leads.write');
     if (own !== undefined && !(await contactVisibleTo(db, params.data.id, own)))
       return reply.status(404).send(notFound('Contato'));
+    if (
+      body.data.phone &&
+      normalizeBrazilianPhone(body.data.phone) !== (await contactOf(db, params.data.id))?.phone &&
+      (await attendedFor(own, body.data.phone))
+    )
+      return reply.status(409).send(NUMBER_IN_ATTENDANCE_REPLY);
     const actor = request.session.actor.employeeId;
     const companyId = await resolveCompany(body.data, actor, own);
     if (companyId === 'not_found')
@@ -245,10 +277,15 @@ export const nucleoRoutes: FastifyPluginAsync = async (app) => {
     own: string | undefined,
   ): Promise<string | null | undefined | 'not_found'> {
     if (input.companyName) {
-      const found = await db.transaction((tx) =>
-        findOrCreateCompany(tx, { name: input.companyName! }, actor),
+      // By name too, a seller only names a company they already see: a name in another team's deals
+      // answers the same `not_found` as the id path, never its id, and the transaction is undone so the
+      // found-company gap fill does not reach that team's row either.
+      const found = await findOrCreateFor(
+        own,
+        (tx) => findOrCreateCompany(tx, { name: input.companyName! }, actor),
+        (tx, { company }) => companyVisibleTo(tx, company.id, own!),
       );
-      return found?.company.id ?? 'not_found';
+      return found === 'hidden' ? 'not_found' : (found?.company.id ?? 'not_found');
     }
     if (input.companyId === undefined) return undefined;
     if (input.companyId === null) return null;
@@ -273,6 +310,8 @@ export const nucleoRoutes: FastifyPluginAsync = async (app) => {
     const own = ownScope(request, 'leads.write');
     let contactId = body.data.contactId ?? null;
     if (!contactId && body.data.contact) {
+      if (await typedAttendedFor(own, body.data.contact))
+        return reply.status(409).send(NUMBER_IN_ATTENDANCE_REPLY);
       const companyId = await resolveCompany(body.data.contact, actor, own);
       if (companyId === 'not_found')
         return reply.status(400).send(invalid('Empresa não encontrada.'));
@@ -295,7 +334,10 @@ export const nucleoRoutes: FastifyPluginAsync = async (app) => {
     // A seller links only a person they already see (one of their leads has them, or they made them).
     if (own !== undefined && !(await contactVisibleTo(db, contactId, own)))
       return reply.status(404).send(notFound('Contato'));
-    if (!(await contactOf(db, contactId))) return reply.status(404).send(notFound('Contato'));
+    const contact = await contactOf(db, contactId);
+    if (!contact) return reply.status(404).send(notFound('Contato'));
+    if (await attendedFor(own, contact.phone))
+      return reply.status(409).send(NUMBER_IN_ATTENDANCE_REPLY);
     await db.transaction((tx) =>
       linkContact(tx, {
         leadId: row.id,
@@ -555,7 +597,12 @@ export const nucleoRoutes: FastifyPluginAsync = async (app) => {
           .send(invalid('Esta marca não está na lista de marcas de interesse.'));
     }
     const actor = request.session.actor.employeeId;
-    const result = await changeDeal(db, { ...body.data, leadId: row.id, actorEmployeeId: actor });
+    const result = await changeDeal(db, {
+      ...body.data,
+      leadId: row.id,
+      actorEmployeeId: actor,
+      ownOwnerEmployeeId: own,
+    });
     if (!result.ok) {
       const messages = {
         not_found: 'Lead não encontrado.',
@@ -788,6 +835,7 @@ export const nucleoRoutes: FastifyPluginAsync = async (app) => {
     const actor = request.session.actor.employeeId;
     const own = ownScope(request, 'leads.write');
     // A seller's import lands on the seller; a manager may name an owner or leave it empty.
+    // The default owner is the caller, who must be a salesperson just like a named one.
     let owner: string | null | undefined = own ?? body.data.ownerEmployeeId ?? null;
     if (own === undefined && body.data.ownerEmployeeId) {
       if (!canChangeLeadOwner(request.session.actor))
@@ -795,12 +843,8 @@ export const nucleoRoutes: FastifyPluginAsync = async (app) => {
           error: 'forbidden',
           message: 'Só quem pode atribuir negociações escolhe outro dono.',
         });
-      const found = await db.query.employees.findFirst({
-        where: eq(employees.id, body.data.ownerEmployeeId),
-        columns: { id: true, status: true },
-      });
-      if (!found || found.status !== 'active')
-        return reply.status(400).send(invalid('Funcionário inexistente ou inativo.'));
+      const found = await assignableOwner(db, body.data.ownerEmployeeId);
+      if (!found) return reply.status(400).send(invalid('Funcionário inexistente ou inativo.'));
       owner = found.id;
     }
     if (body.data.brandClientId) {
@@ -818,6 +862,8 @@ export const nucleoRoutes: FastifyPluginAsync = async (app) => {
       ownerEmployeeId: owner,
       actorEmployeeId: actor,
       canAssign: canChangeLeadOwner(request.session.actor),
+      // A seller's file naming a company: only one they already see (059-A01).
+      companyVisibleTo: own,
       canManageStages: app.can(request, 'crm.manage'),
     });
     await writeAudit(db, {

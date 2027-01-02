@@ -673,6 +673,209 @@
       "when": 1793129312821,
       "tag": "0097_prospecting",
       "breakpoints": true
+    },
+    {
+      "idx": 98,
+      "version": "7",
+      "when": 1793281672593,
+      "tag": "0098_contact_opt_outs",
+      "breakpoints": true
+    },
+    {
+      "idx": 99,
+      "version": "7",
+      "when": 1793292671239,
+      "tag": "0099_wa_message_files",
+      "breakpoints": true
+    },
+    {
+      "idx": 100,
+      "version": "7",
+      "when": 1793292674799,
+      "tag": "0100_wa_central",
+      "breakpoints": true
+    },
+    {
+      "idx": 101,
+      "version": "7",
+      "when": 1793292678396,
+      "tag": "0101_wa_attendance",
+      "breakpoints": true
+    },
+    {
+      "idx": 102,
+      "version": "7",
+      "when": 1793292681812,
+      "tag": "0102_wa_reliability",
+      "breakpoints": true
+    },
+    {
+      "idx": 103,
+      "version": "7",
+      "when": 1793371241535,
+      "tag": "0103_crm_email_free_text",
+      "breakpoints": true
+    },
+    {
+      "idx": 104,
+      "version": "7",
+      "when": 1793384110170,
+      "tag": "0104_crm_email_inbound",
+      "breakpoints": true
+    },
+    {
+      "idx": 105,
+      "version": "7",
+      "when": 1793405422935,
+      "tag": "0105_prospect_instagram_paste",
+      "breakpoints": true
+    },
+    {
+      "idx": 106,
+      "version": "7",
+      "when": 1793415079425,
+      "tag": "0106_prospect_instagram_discovery",
+      "breakpoints": true
+    },
+    {
+      "idx": 107,
+      "version": "7",
+      "when": 1793421833101,
+      "tag": "0107_wa_voice_sends",
+      "breakpoints": true
+    },
+    {
+      "idx": 108,
+      "version": "7",
+      "when": 1793495591916,
+      "tag": "0108_gmail_history_seen",
+      "breakpoints": true
+    },
+    {
+      "idx": 109,
+      "version": "7",
+      "when": 1793501109748,
+      "tag": "0109_ads_approval_expired",
+      "breakpoints": true
+    },
+    {
+      "idx": 110,
+      "version": "7",
+      "when": 1793578175887,
+      "tag": "0110_crm_holidays_rj_2026_2027",
+      "breakpoints": true
+    },
+    {
+      "idx": 111,
+      "version": "7",
+      "when": 1793664864163,
+      "tag": "0111_prospect_opportunity_lead_no_action",
+      "breakpoints": true
+    },
+    {
+      "idx": 112,
+      "version": "7",
+      "when": 1793802297979,
+      "tag": "0112_lead_contact_changes",
+      "breakpoints": true
+    },
+    {
+      "idx": 113,
+      "version": "7",
+      "when": 1793812660596,
+      "tag": "0113_prospect_instagram_lookups",
+      "breakpoints": true
+    },
+    {
+      "idx": 114,
+      "version": "7",
+      "when": 1793812661596,
+      "tag": "0114_enrichment_ledger_without_lead",
+      "breakpoints": true
+    },
+    {
+      "idx": 115,
+      "version": "7",
+      "when": 1796084644931,
+      "tag": "0115_metrics_keep_history_on_entity_delete",
+      "breakpoints": true
+    },
+    {
+      "idx": 116,
+      "version": "7",
+      "when": 1796084707495,
+      "tag": "0116_ads_keep_rows_on_parent_delete",
+      "breakpoints": true
+    },
+    {
+      "idx": 117,
+      "version": "7",
+      "when": 1796084757641,
+      "tag": "0117_ro_client_pii_revoke",
+      "breakpoints": true
+    },
+    {
+      "idx": 118,
+      "version": "7",
+      "when": 1796084841360,
+      "tag": "0118_bi_dw_force_rls",
+      "breakpoints": true
+    },
+    {
+      "idx": 119,
+      "version": "7",
+      "when": 1796084887514,
+      "tag": "0119_alerts_open_account_uq",
+      "breakpoints": true
+    },
+    {
+      "idx": 120,
+      "version": "7",
+      "when": 1796084936595,
+      "tag": "0120_whatsapp_state_checks",
+      "breakpoints": true
+    },
+    {
+      "idx": 121,
+      "version": "7",
+      "when": 1796085007607,
+      "tag": "0121_timeclock_adjustment_links",
+      "breakpoints": true
+    },
+    {
+      "idx": 122,
+      "version": "7",
+      "when": 1796171656644,
+      "tag": "0122_sharp_shen",
+      "breakpoints": true
+    },
+    {
+      "idx": 123,
+      "version": "7",
+      "when": 1796171806109,
+      "tag": "0123_gray_excalibur",
+      "breakpoints": true
+    },
+    {
+      "idx": 124,
+      "version": "7",
+      "when": 1796171857448,
+      "tag": "0124_ancient_boomerang",
+      "breakpoints": true
+    },
+    {
+      "idx": 125,
+      "version": "7",
+      "when": 1796171904576,
+      "tag": "0125_brainy_sentinel",
+      "breakpoints": true
+    },
+    {
+      "idx": 126,
+      "version": "7",
+      "when": 1796171937669,
+      "tag": "0126_great_doctor_faustus",
+      "breakpoints": true
     }
   ]
 }

@@ -105,6 +105,17 @@ describe("generation model catalogue", () => {
 		expect(isGenerationOptionValueValid(option as GenerationOptionDefinition, value)).toBe(expected);
 	});
 
+	it("refuses a uri option that is not a public https address (146-A02)", () => {
+		const option = { type: "string", format: "uri", name: "source", title: "Source", required: true, hasDefault: false } as const;
+
+		expect(isGenerationOptionValueValid(option, "https://cdn.example.com/a.png")).toBe(true);
+		expect(isGenerationOptionValueValid(option, "javascript:alert(1)")).toBe(false);
+		expect(isGenerationOptionValueValid(option, "file:///etc/passwd")).toBe(false);
+		expect(isGenerationOptionValueValid(option, "http://127.0.0.1:8080/a.png")).toBe(false);
+		expect(isGenerationOptionValueValid(option, "http://localhost/a.png")).toBe(false);
+		expect(isGenerationOptionValueValid(option, "https://169.254.169.254/latest")).toBe(false);
+	});
+
 	it("reports an empty required field by title", () => {
 		const [model] = readGenerationModels({
 			models: [modelWithOptions({ voice: { type: "string", title: "Voice" } }, ["voice"], "speech", "audio")]

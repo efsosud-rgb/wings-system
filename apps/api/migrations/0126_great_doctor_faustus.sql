@@ -1,0 +1,2 @@
+CREATE UNIQUE INDEX "drive_files_storage_key_uq" ON "drive_files" USING btree ("storage_key");--> statement-breakpoint
+CREATE UNIQUE INDEX "drive_uploads_storage_key_uq" ON "drive_uploads" USING btree ("storage_key");

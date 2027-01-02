@@ -1,4 +1,5 @@
 import { PlayerType, type Player } from "@canvas/players/player";
+import { redactUrl } from "@core/shared/url-policy";
 
 import { buildVolumeAutomation, type VolumeTween } from "./export-timing";
 
@@ -74,7 +75,8 @@ export class AudioProcessor {
 			// decodeAudioData reads the audio track of audio and video containers; throws if none.
 			if (response.ok) result = await ctx.decodeAudioData(await response.arrayBuffer());
 		} catch (error) {
-			console.warn("Export: no decodable audio for", src, error);
+			// The address is usually a pre-signed link; warn with host and file only (139-A04).
+			console.warn("Export: no decodable audio for", redactUrl(src), error);
 		}
 		cache.set(src, result);
 		return result;

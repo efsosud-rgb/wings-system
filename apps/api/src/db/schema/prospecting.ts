@@ -5,6 +5,7 @@ import {
   integer,
   jsonb,
   pgTable,
+  smallint,
   text,
   timestamp,
   uniqueIndex,
@@ -96,3 +97,97 @@ export const prospectingSettings = pgTable('prospecting_settings', {
   updatedBy: uuid('updated_by').references(() => employees.id),
   updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
 });
+
+/**
+ * What Business Discovery said about a company's Instagram business account
+ * (docs/prospeccao/instagram.md §2.2, parte 3). Numbers only, with the source
+ * and the date: never the name, bio, site, picture, captions or media ids, and
+ * never the place_id (the link with Google is made live, on the screen). A row
+ * is the cache of the score for `discovery.cacheDias`, and is deleted 30 days
+ * after `fetched_at` (prospect-ai housekeeping).
+ */
+export const instagramBusinessSnapshots = pgTable(
+  'instagram_business_snapshots',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    tenantId: tenantId(),
+    /** normalizeInstagram: lower case, no @. */
+    username: text('username').notNull(),
+    status: text('status').notNull(),
+    followersCount: integer('followers_count'),
+    mediaCount: integer('media_count'),
+    recentMediaRead: smallint('recent_media_read'),
+    /** Average × 1000; null when no post brought the field. */
+    avgLikesMilli: integer('avg_likes_milli'),
+    avgCommentsMilli: integer('avg_comments_milli'),
+    /** Null when no post brought a timestamp. */
+    postsLast30d: smallint('posts_last_30d'),
+    lastPostAt: timestamp('last_post_at', { withTimezone: true }),
+    /** The Graph error code when status = 'erro'. */
+    errorCode: integer('error_code'),
+    source: text('source').notNull().default('meta_business_discovery'),
+    apiVersion: text('api_version').notNull(),
+    fetchedAt: timestamp('fetched_at', { withTimezone: true }).notNull(),
+  },
+  (table) => [
+    uniqueIndex('instagram_business_snapshots_username_uq').on(table.tenantId, table.username),
+    index('instagram_business_snapshots_fetched_idx').on(table.fetchedAt),
+    check(
+      'instagram_business_snapshots_status_check',
+      sql`${table.status} in ('encontrada', 'nao_comercial', 'erro')`,
+    ),
+  ],
+);
+
+/**
+ * Insert-only: one row per call to Business Discovery, written (under a lock)
+ * before the call goes, as the Google quota (`prospect_calls`). The daily
+ * ceiling `discovery.porDia` counts these rows; a call that failed still counts.
+ * Who asked and when, never the @; deleted after 30 days (prospect-ai housekeeping).
+ */
+export const instagramDiscoveryCalls = pgTable(
+  'instagram_discovery_calls',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    tenantId: tenantId(),
+    employeeId: uuid('employee_id')
+      .notNull()
+      .references(() => employees.id),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => [index('instagram_discovery_calls_created_idx').on(table.tenantId, table.createdAt)],
+);
+
+/**
+ * t086: what the Instagram finder learned about one company, kept per `place_id` so no company is
+ * read, asked or searched twice (Meta's and the web search's quota). Only our own findings: the
+ * @ found and from where, or why none was ("o site não respondeu em 12 segundos"). Never Google's
+ * name, address, phone or site. `expires_at` is the retry date (a timeout is tried again the next
+ * day, a missing link in a week, an @ found in 30 days); the housekeeping deletes expired rows.
+ */
+export const prospectInstagramLookups = pgTable(
+  'prospect_instagram_lookups',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    tenantId: tenantId(),
+    placeId: text('place_id').notNull(),
+    /** 'found' or 'none'. */
+    outcome: text('outcome').notNull(),
+    /** normalizeInstagram: lower case, no @; null when none. */
+    username: text('username'),
+    /** A ProspectInstagramSource; null when none. */
+    source: text('source'),
+    /** One Portuguese sentence per path that did not resolve. */
+    reasons: jsonb('reasons').notNull().default([]),
+    checkedAt: timestamp('checked_at', { withTimezone: true }).notNull(),
+    expiresAt: timestamp('expires_at', { withTimezone: true }).notNull(),
+  },
+  (table) => [
+    uniqueIndex('prospect_instagram_lookups_place_uq').on(table.tenantId, table.placeId),
+    index('prospect_instagram_lookups_expires_idx').on(table.expiresAt),
+    check(
+      'prospect_instagram_lookups_outcome_check',
+      sql`${table.outcome} in ('found', 'none') and (${table.outcome} = 'none' or ${table.username} is not null)`,
+    ),
+  ],
+);

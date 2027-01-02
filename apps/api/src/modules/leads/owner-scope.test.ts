@@ -622,7 +622,12 @@ describe('a number someone is attending, with no deal yet (audit WA-03)', () => 
     await inAttendance('5521966660001');
     const res = await create(sellerA, '21 96666-0001');
     expect(res.statusCode).toBe(409);
-    expect(res.json<{ error: string }>().error).toBe('number_in_attendance');
+    // The same answer as a phone or e-mail on another owner's deal: "in attendance" must not be
+    // distinguishable from "somebody else has it" (060-A01).
+    expect(res.json<{ error: string }>()).toEqual({
+      error: 'duplicate',
+      message: 'Já existe uma negociação com este telefone ou e-mail.',
+    });
     expect(
       await db.query.leads.findFirst({ where: eq(leads.phone, '5521966660001') }),
     ).toBeUndefined();

@@ -1,6 +1,7 @@
 import {
   endOfBusinessDay,
   LEAD_PIPELINE_LABELS,
+  type EmailReplyPopup,
   type LeadPipeline,
   type NewLeadPopups,
 } from '@wings/shared';
@@ -21,8 +22,18 @@ import {
   sql,
 } from 'drizzle-orm';
 import type { Database } from '../../db/client.js';
+import { loadHolidays } from '../../lib/holidays.js';
 import { LEAD_ADMIN_ROLE_KEYS } from './access.js';
-import { firstContactOverdueSql, inEntryStageSql, LEADS_ID, trackedTaskSql } from './crm.js';
+import { contactBlock } from './contact-block.js';
+import {
+  type Executor,
+  firstContactOverdueSql,
+  inEntryStageSql,
+  LEADS_ID,
+  RETURN_LIMIT_MS,
+  RETURN_TASK_TITLE,
+  trackedTaskSql,
+} from './crm.js';
 import { originOf } from './crm-notice-mail.js';
 import {
   crmMeetings,
@@ -280,6 +291,7 @@ async function firstContactRows(
 ): Promise<(typeof crmNotifications.$inferInsert)[]> {
   const cases = await firstContactCases(db, now);
   if (cases.length === 0) return [];
+  const holidays = await loadHolidays(db);
   const ownerIds = [
     ...new Set(cases.flatMap((c) => (c.ownerEmployeeId ? [c.ownerEmployeeId] : []))),
   ];
@@ -337,7 +349,7 @@ async function firstContactRows(
         item.ownerEmployeeId,
         'Primeiro contato atrasado: passou da 1 hora útil.',
       );
-    if (now.getTime() < endOfBusinessDay(item.dueAt).getTime()) continue;
+    if (now.getTime() < endOfBusinessDay(item.dueAt, holidays).getTime()) continue;
     const seller = sellers.get(item.ownerEmployeeId ?? '') || '';
     const message = `Primeiro contato sem registro até o fim do dia útil: a negociação segue em "${item.stage ?? 'Sem contato'}"${seller ? ` (vendedor: ${seller})` : ''}.`;
     for (const person of who)
@@ -482,7 +494,8 @@ export async function newLeadPopupsOf(
     .orderBy(desc(crmNotifications.createdAt))
     .limit(POPUP_LIMIT);
   const earlierCount = earlier?.total ?? 0;
-  if (rows.length === 0) return { leads: [], earlierCount };
+  const emailReplies = await emailReplyPopupsOf(db, employeeId, recentSince);
+  if (rows.length === 0) return { leads: [], earlierCount, emailReplies };
   const due = new Map(
     (
       await db
@@ -510,7 +523,51 @@ export async function newLeadPopupsOf(
     firstContactDueAt: due.get(row.leadId)?.toISOString() ?? null,
     createdAt: row.createdAt.toISOString(),
   }));
-  return { leads: popups, earlierCount };
+  return { leads: popups, earlierCount, emailReplies };
+}
+
+/**
+ * The same pop-up for a lead's e-mail reply (t083): this person's unread `lead_email` notices of the
+ * last `POPUP_RECENT_MS`, with the deal's "não me contate" by e-mail when it has one. First name only.
+ */
+async function emailReplyPopupsOf(
+  db: Database,
+  employeeId: string,
+  recentSince: Date,
+): Promise<EmailReplyPopup[]> {
+  const rows = await db
+    .select({
+      noticeId: crmNotifications.id,
+      createdAt: crmNotifications.createdAt,
+      leadId: leads.id,
+      name: leads.name,
+    })
+    .from(crmNotifications)
+    .innerJoin(leads, eq(leads.id, crmNotifications.leadId))
+    .where(
+      and(
+        eq(crmNotifications.recipientEmployeeId, employeeId),
+        eq(crmNotifications.kind, 'lead_email'),
+        isNull(crmNotifications.readAt),
+        // The same three conditions as the new-lead pop-up: a reply only shows to the deal's owner, on an
+        // open deal still in the entry stage. A hand-over or a close takes the old owner's pop-up away.
+        eq(leads.ownerEmployeeId, employeeId),
+        isNull(leads.won),
+        inEntryStageSql(),
+        gte(crmNotifications.createdAt, recentSince),
+      ),
+    )
+    .orderBy(desc(crmNotifications.createdAt))
+    .limit(POPUP_LIMIT);
+  return Promise.all(
+    rows.map(async (row) => ({
+      noticeId: row.noticeId,
+      leadId: row.leadId,
+      firstName: firstNameOf(row.name),
+      createdAt: row.createdAt.toISOString(),
+      blocked: (await contactBlock(db, 'email', { leadId: row.leadId })).reason,
+    })),
+  );
 }
 
 export async function markRead(db: Database, employeeId: string, ids: string[] | 'all') {
@@ -540,7 +597,7 @@ const ARRIVAL_SOURCES = new Set([
 ]);
 
 /** Who hears of a lead with no owner: Admin Master, Diretoria and the commercial managers (sector manager of Comercial, or the sales manager role); active only. */
-export async function managersAndBoard(db: Database): Promise<string[]> {
+export async function managersAndBoard(db: Executor): Promise<string[]> {
   const rows = await db
     .select({ id: employees.id })
     .from(employees)
@@ -616,15 +673,7 @@ export async function writeLeadArrivalNotice(
       ),
       columns: { dueAt: true },
     });
-    const due = task
-      ? ` Primeiro contato até ${task.dueAt.toLocaleString('pt-BR', {
-          timeZone: 'America/Sao_Paulo',
-          day: '2-digit',
-          month: '2-digit',
-          hour: '2-digit',
-          minute: '2-digit',
-        })} (1 hora útil).`
-      : '';
+    const due = task ? ` Primeiro contato até ${deadlineOf(task.dueAt)} (1 hora útil).` : '';
     await db
       .insert(crmNotifications)
       .values({
@@ -654,6 +703,91 @@ export async function writeLeadArrivalNotice(
       })),
     )
     .onConflictDoNothing();
+}
+
+/** A task's deadline as the notice says it: day/month hour:minute in São Paulo. */
+const deadlineOf = (at: Date) =>
+  at.toLocaleString('pt-BR', {
+    timeZone: 'America/Sao_Paulo',
+    day: '2-digit',
+    month: '2-digit',
+    hour: '2-digit',
+    minute: '2-digit',
+  });
+
+/**
+ * The person of a lead that already exists filled the site form again (Eric, 21/10/2026): the
+ * owner hears it in the bell, with the return task's deadline (`ensureReturnTask`); with no owner,
+ * Diretoria and the commercial managers hear it, as for a lead with no owner, and nobody is given
+ * the lead. **One notice per lead in `RETURN_LIMIT_MS`** (Eric, 29/10/2026), whoever it was told to:
+ * a form sent again within a day of the last notice adds nothing. A person who asked not to be
+ * contacted on any channel (`blocked`) still tells the owner, in words that say no task was made
+ * and the lead is not to be contacted. The bell only: no e-mail (`email_state` stays `none`) and no
+ * pop-up (that one is for `new_lead`). Runs inside the transaction that saved the answer, holding
+ * the lead's lock, so the limit and the insert are one step; the insert is a savepoint of its own,
+ * so a failure here never loses the lead or its timeline line.
+ */
+export async function announceLeadReturned(
+  db: Executor,
+  lead: { id: string; ownerEmployeeId: string | null },
+  options: { now?: Date; blocked?: boolean } = {},
+): Promise<'sent' | 'limit' | 'failed'> {
+  const now = options.now ?? new Date();
+  try {
+    return await db.transaction(async (tx) => {
+      const recent = await tx
+        .select({ id: crmNotifications.id })
+        .from(crmNotifications)
+        .where(
+          and(
+            eq(crmNotifications.leadId, lead.id),
+            eq(crmNotifications.kind, 'lead_returned'),
+            gt(crmNotifications.createdAt, new Date(now.getTime() - RETURN_LIMIT_MS)),
+          ),
+        )
+        .limit(1);
+      if (recent.length > 0) return 'limit' as const;
+      const day = now.toLocaleDateString('en-CA', { timeZone: 'America/Sao_Paulo' });
+      const task =
+        lead.ownerEmployeeId && !options.blocked
+          ? await tx.query.leadTasks.findFirst({
+              where: and(
+                eq(leadTasks.leadId, lead.id),
+                eq(leadTasks.title, RETURN_TASK_TITLE),
+                eq(leadTasks.auto, true),
+                isNull(leadTasks.doneAt),
+              ),
+              columns: { dueAt: true },
+            })
+          : undefined;
+      const people = lead.ownerEmployeeId ? [lead.ownerEmployeeId] : await managersAndBoard(tx);
+      if (people.length === 0) return 'failed' as const;
+      const message = options.blocked
+        ? 'O lead preencheu o formulário do site de novo, mas pediu para não ser contatado. Nenhuma tarefa de retorno foi criada: veja a ficha e decida.'
+        : lead.ownerEmployeeId
+          ? `O lead preencheu o formulário do site de novo. A resposta nova está no histórico.${
+              task ? ` Retorno até ${deadlineOf(task.dueAt)} (1 hora útil).` : ''
+            }`
+          : 'Um lead sem dono preencheu o formulário do site de novo. Atribua alguém.';
+      await tx
+        .insert(crmNotifications)
+        .values(
+          people.map((person) => ({
+            recipientEmployeeId: person,
+            leadId: lead.id,
+            kind: 'lead_returned',
+            message,
+            dedupeKey: `lead_returned:${lead.id}:${person}:${day}`,
+            createdAt: now,
+          })),
+        )
+        .onConflictDoNothing();
+      return 'sent' as const;
+    });
+  } catch {
+    // The lead and its timeline line are already saved; the return task still shows on the deal.
+    return 'failed';
+  }
 }
 
 /**

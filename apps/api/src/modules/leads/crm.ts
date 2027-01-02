@@ -16,8 +16,9 @@ import {
   type LeadTaskKind,
   type Seller,
 } from '@wings/shared';
-import { and, asc, desc, eq, inArray, isNull, lt, or, sql } from 'drizzle-orm';
+import { and, asc, desc, eq, gt, inArray, isNull, lt, or, sql } from 'drizzle-orm';
 import type { Database } from '../../db/client.js';
+import { loadHolidays } from '../../lib/holidays.js';
 import { contactNameSql, listConditions, nextTaskSql, type LeadListFilter } from './service.js';
 import {
   clients,
@@ -801,7 +802,7 @@ export async function ensureFirstContactTask(
       leadId: lead.id,
       kind: 'first_contact',
       title: 'Primeiro contato com o lead',
-      dueAt: addBusinessHours(now, config.firstContactSlaHours),
+      dueAt: addBusinessHours(now, config.firstContactSlaHours, await loadHolidays(db)),
       assigneeEmployeeId: lead.ownerEmployeeId,
       auto: true,
       createdBy: actorEmployeeId,
@@ -817,20 +818,95 @@ export async function ensureFirstContactTask(
   }
 }
 
-// --- distribution --------------------------------------------------------------------
+/** The task a seller gets when the person of one of their deals fills the site form again. */
+export const RETURN_TASK_TITLE = 'Retornar: o lead preencheu o formulário do site de novo';
 
 /**
- * The next seller of a funnel, round-robin: the active member who waited
- * longest (never assigned first). Locks the funnel's rotation so two leads
- * arriving together go to two people. Null when the rotation is empty.
+ * One return task, and one return notice, per lead in this long (Eric, 29/10/2026: "no máximo 1
+ * aviso e 1 tarefa por lead a cada 24 h"): a form sent over and over cannot pile tasks on a seller.
+ * Counted from the moment the previous one was made, finished or not.
  */
-export async function nextInRotation(
-  tx: Executor,
-  pipeline: LeadPipeline,
+export const RETURN_LIMIT_MS = 24 * 60 * 60 * 1000;
+
+/** What `ensureReturnTask` did: made one, found one still open, or held back by the 24 h limit. */
+export type ReturnTaskResult = 'created' | 'open' | 'limit' | 'no_owner';
+
+/**
+ * The return task (docs/crm/aviso-lead-novo.md, "Lead que preenche o formulário de novo"): for the
+ * lead's owner, due in `firstContactSlaHours` like the first contact. A submission while one is still
+ * open adds no task (the assignee follows the owner, as the first-contact task does), and neither does
+ * one within `RETURN_LIMIT_MS` of the last return task made, even if the seller already finished it.
+ * Without an owner there is nobody to give it to. The caller holds the lead's lock (`registerLeadReturn`),
+ * so the check and the insert are one step.
+ */
+export async function ensureReturnTask(
+  db: Executor,
+  lead: { id: string; ownerEmployeeId: string | null },
   now = new Date(),
-): Promise<string | null> {
-  await tx.execute(sql`select pg_advisory_xact_lock(hashtext(${`crm:rotation:${pipeline}`}))`);
-  const [member] = await tx
+): Promise<ReturnTaskResult> {
+  if (!lead.ownerEmployeeId) return 'no_owner';
+  const open = await db.query.leadTasks.findFirst({
+    where: and(
+      eq(leadTasks.leadId, lead.id),
+      eq(leadTasks.title, RETURN_TASK_TITLE),
+      eq(leadTasks.auto, true),
+      isNull(leadTasks.doneAt),
+    ),
+  });
+  if (open) {
+    if (open.assigneeEmployeeId !== lead.ownerEmployeeId) {
+      await db
+        .update(leadTasks)
+        .set({ assigneeEmployeeId: lead.ownerEmployeeId })
+        .where(eq(leadTasks.id, open.id));
+    }
+    return 'open';
+  }
+  const recent = await db.query.leadTasks.findFirst({
+    where: and(
+      eq(leadTasks.leadId, lead.id),
+      eq(leadTasks.title, RETURN_TASK_TITLE),
+      eq(leadTasks.auto, true),
+      gt(leadTasks.createdAt, new Date(now.getTime() - RETURN_LIMIT_MS)),
+    ),
+    columns: { id: true },
+  });
+  if (recent) return 'limit';
+  const [row] = await db
+    .insert(leadTasks)
+    .values({
+      leadId: lead.id,
+      kind: 'follow_up',
+      title: RETURN_TASK_TITLE,
+      dueAt: addBusinessHours(now, config.firstContactSlaHours, await loadHolidays(db)),
+      assigneeEmployeeId: lead.ownerEmployeeId,
+      auto: true,
+      createdBy: null,
+      createdAt: now,
+    })
+    .returning();
+  if (row) {
+    await db.insert(leadEvents).values({
+      leadId: lead.id,
+      kind: 'lead.task_created',
+      actorEmployeeId: null,
+      detail: {
+        taskId: row.id,
+        kind: 'follow_up',
+        auto: true,
+        reason: 'site_form_again',
+        dueAt: row.dueAt.toISOString(),
+      },
+    });
+  }
+  return 'created';
+}
+
+// --- distribution --------------------------------------------------------------------
+
+/** The funnel's active rotation members in the order they are served: the longest without a lead first. */
+function rotationMembers(tx: Executor, pipeline: LeadPipeline) {
+  return tx
     .select({ id: crmDistributionMembers.id, employeeId: crmDistributionMembers.employeeId })
     .from(crmDistributionMembers)
     .innerJoin(employees, eq(employees.id, crmDistributionMembers.employeeId))
@@ -844,8 +920,29 @@ export async function nextInRotation(
     .orderBy(
       sql`${crmDistributionMembers.lastAssignedAt} asc nulls first`,
       asc(crmDistributionMembers.updatedAt),
-    )
-    .limit(1);
+    );
+}
+
+/**
+ * Who the rotation would serve next, in order, without taking a turn or locking: the preview a
+ * simulation cycles through (each lead served goes to the back, so the order repeats).
+ */
+export async function rotationOrder(tx: Executor, pipeline: LeadPipeline): Promise<string[]> {
+  return (await rotationMembers(tx, pipeline)).map((member) => member.employeeId);
+}
+
+/**
+ * The next seller of a funnel, round-robin: the active member who waited
+ * longest (never assigned first). Locks the funnel's rotation so two leads
+ * arriving together go to two people. Null when the rotation is empty.
+ */
+export async function nextInRotation(
+  tx: Executor,
+  pipeline: LeadPipeline,
+  now = new Date(),
+): Promise<string | null> {
+  await tx.execute(sql`select pg_advisory_xact_lock(hashtext(${`crm:rotation:${pipeline}`}))`);
+  const [member] = await rotationMembers(tx, pipeline).limit(1);
   if (!member) return null;
   await tx
     .update(crmDistributionMembers)
@@ -952,6 +1049,39 @@ export async function listSellers(db: Executor): Promise<Seller[]> {
     role: row.role,
     active: row.status === 'active',
   }));
+}
+
+/** The active employees with a sales role: the only ones who may own a deal. */
+const sellerRows = (db: Executor, only?: string) =>
+  db
+    .select({ id: employees.id, email: employees.email })
+    .from(employees)
+    .innerJoin(roles, eq(roles.id, employees.roleId))
+    .where(
+      and(
+        eq(employees.status, 'active'),
+        inArray(roles.key, [...CRM_SELLER_ROLES]),
+        only ? eq(employees.id, only) : undefined,
+      ),
+    );
+
+/**
+ * The owner a person may name for a lead: an active employee with a sales role (`CRM_SELLER_ROLES`).
+ * The one rule behind every route that takes an owner by hand — a new deal, the Funil and the CSV's
+ * "Dono" column — so a deal never goes to someone outside the funnel (erp, R&D, RH...).
+ */
+export async function assignableOwner(
+  db: Executor,
+  employeeId: string,
+): Promise<{ id: string } | null> {
+  const [row] = await sellerRows(db, employeeId).limit(1);
+  return row ? { id: row.id } : null;
+}
+
+/** The sales-role employees, by lower-cased login e-mail: the CSV's "Dono" column looks owners up here. */
+export async function sellersByEmail(db: Executor): Promise<Map<string, string>> {
+  const rows = await sellerRows(db);
+  return new Map(rows.map((row) => [row.email.toLowerCase(), row.id]));
 }
 
 // --- kanban ---------------------------------------------------------------------------

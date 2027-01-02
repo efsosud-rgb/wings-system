@@ -83,6 +83,38 @@ describe("setNestedValue", () => {
 		const b = a["b"] as Record<string, unknown>;
 		expect(b["c"]).toBe(1);
 	});
+
+	describe("prototype pollution (137-A01, alta)", () => {
+		afterEach(() => {
+			delete (Object.prototype as Record<string, unknown>)["polluted"];
+		});
+
+		it("refuses a __proto__ segment instead of writing onto Object.prototype", () => {
+			const clip: Record<string, unknown> = { opacity: 1 };
+			setNestedValue(clip, "__proto__.polluted", "yes");
+
+			expect((({} as Record<string, unknown>))["polluted"]).toBeUndefined();
+			expect((Object.prototype as Record<string, unknown>)["polluted"]).toBeUndefined();
+			expect(clip["polluted"]).toBeUndefined();
+		});
+
+		it("refuses a __proto__ segment in the middle of the path", () => {
+			const clip: Record<string, unknown> = { asset: {} };
+			setNestedValue(clip, "asset.__proto__.polluted", "yes");
+
+			expect((Object.prototype as Record<string, unknown>)["polluted"]).toBeUndefined();
+		});
+
+		it("refuses constructor and prototype segments", () => {
+			const clip: Record<string, unknown> = {};
+			setNestedValue(clip, "constructor.prototype.polluted", "yes");
+			setNestedValue(clip, "prototype.polluted", "yes");
+
+			expect((Object.prototype as Record<string, unknown>)["polluted"]).toBeUndefined();
+			// No-op: a real write would have created own `constructor`/`prototype` keys on the clip.
+			expect(Object.keys(clip)).toEqual([]);
+		});
+	});
 });
 
 describe("getNestedValue", () => {

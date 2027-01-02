@@ -114,7 +114,7 @@ export const insightRuns = pgTable(
   (table) => [
     index('marketing_insight_runs_kind_started_idx').on(table.kind, table.startedAt),
     uniqueIndex('marketing_insight_runs_schedule_week_uq')
-      .on(table.kind, table.weekKey)
+      .on(table.tenantId, table.kind, table.weekKey)
       .where(sql`trigger = 'schedule'`),
   ],
 );

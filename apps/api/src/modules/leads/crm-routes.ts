@@ -25,6 +25,7 @@ import { canChangeLeadOwner, leadInScope, leadOwnerFilter, type LeadPermission }
 import {
   addNote,
   boardColumn,
+  assignableOwner,
   boardCounters,
   boardOf,
   changeLead,
@@ -182,14 +183,9 @@ export const crmRoutes: FastifyPluginAsync = async (app) => {
             message: 'Só quem pode atribuir leads (leads.assign) muda o dono.',
           });
         }
-        if (body.data.ownerEmployeeId) {
-          const owner = await db.query.employees.findFirst({
-            where: eq(employees.id, body.data.ownerEmployeeId),
-            columns: { id: true, status: true },
-          });
-          if (!owner || owner.status !== 'active')
-            return reply.status(400).send(invalid('Funcionário inexistente ou inativo.'));
-        }
+        // Only someone with a sales role owns a deal: the same rule the distribution and the CSV follow.
+        if (body.data.ownerEmployeeId && !(await assignableOwner(db, body.data.ownerEmployeeId)))
+          return reply.status(400).send(invalid('Funcionário inexistente ou inativo.'));
       }
       const result = await changeLead(db, {
         leadId: row.id,

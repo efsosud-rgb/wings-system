@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { campaignDraftSchema, META_URL_TAGS, type CampaignDraft } from '@wings/shared';
 import { eq } from 'drizzle-orm';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import type { Database } from '../../db/client.js';
 import {
   adAccounts,
@@ -42,6 +42,16 @@ let db: Database;
 let videoDir: string;
 let imageIds: [string, string];
 let videoId: string;
+
+// Today and this month are read once, at load, and the code reads its own clock: stopped at that
+// instant, a midnight or a month turning during the run cannot set the two apart.
+beforeAll(() => {
+  vi.useFakeTimers({ toFake: ['Date'], now: NOW });
+});
+
+afterAll(() => {
+  vi.useRealTimers();
+});
 
 beforeAll(async () => {
   harness = await createTestDatabase();
@@ -676,8 +686,12 @@ describe('resuming a campaign the system created', () => {
     expect(resumed).toMatchObject({ ok: true, outcome: 'applied' });
 
     const statusWrites = api.writes().slice(before);
-    // The campaign is the last switch: until it is on, nothing delivers.
-    expect(statusWrites.map((call) => call.path)).toEqual([...ads, ...adSets, campaignId]);
+    const paths = statusWrites.map((call) => call.path);
+    // The ads may be switched on in any order (they come from the database without an
+    // ORDER BY); what matters is every one of them, then the ad set, then the campaign.
+    expect([...paths].sort()).toEqual([...ads, ...adSets, campaignId].sort());
+    expect([...paths.slice(0, ads.length)].sort()).toEqual([...ads].sort());
+    expect(paths.slice(ads.length)).toEqual([...adSets, campaignId]);
     for (const call of statusWrites) expect(call.fields).toEqual({ status: 'ACTIVE' });
     expect(api.state.campaigns[0]?.status).toBe('ACTIVE');
     for (const id of [...adSets, ...ads]) expect(api.state.objects.get(id)?.status).toBe('ACTIVE');

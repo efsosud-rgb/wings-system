@@ -1,21 +1,30 @@
 import {
   ICP_WEIGHT_KEYS,
   ICP_WEIGHT_LABELS,
+  PLACES_ERROR_LABELS,
   PROSPECT_ENRICHMENT_KEYS,
+  PROSPECT_LEAD_PREFILL_FROM_GOOGLE,
+  PROSPECT_LEAD_STAGE,
   PROSPECT_MANUAL_STATUSES,
   PROSPECT_MISSING_LABELS,
   PROSPECT_STATUS_LABELS,
   PROSPECT_STATUSES,
   prospectingIcpSchema,
   prospectingQuotaSchema,
+  prospectingRetentionSchema,
+  prospectLeadDefaults,
   prospectLeadSchema,
+  reservationExpiresAt,
   type IcpWeights,
+  type PlaceResult,
   type Prospect,
   type ProspectEnrichment,
   type ProspectEnrichmentKey,
   type ProspectingIcp,
   type ProspectingQuota,
+  type ProspectingRetention,
   type ProspectingUsage,
+  type ProspectInstagramRef,
   type ProspectQuery,
   type ProspectRef,
   type ProspectBatchResponse,
@@ -24,7 +33,7 @@ import {
   type ProspectSearchResponse,
   type ProspectStatus,
 } from '@wings/shared';
-import { useState, type FormEvent, type ReactNode } from 'react';
+import { useMemo, useState, type FormEvent, type ReactNode } from 'react';
 import { Link } from 'react-router-dom';
 import { hasPermission, permissionScope, useSession } from '../../api/auth.js';
 import { useStages } from '../../api/leads.js';
@@ -44,13 +53,31 @@ import {
   useProspectSearch,
   useSaveIcp,
   useSaveQuota,
+  useSaveRetention,
   useUpdateProspect,
 } from '../../api/prospecting.js';
 import { LoadFailure } from '../../components/LoadFailure.js';
 import { StudioLayout, StudioToolGroup } from '../../components/StudioLayout.js';
 import { Modal } from './CreateDealModal.js';
 import { formatDate } from './format.js';
-import { googleFailure, MapsLink, PlaceFacts, ratingText, webUrl } from './GooglePlacePanel.js';
+import {
+  GoogleMapsLogo,
+  googleFailure,
+  MapsLink,
+  PlaceFacts,
+  ratingText,
+  webUrl,
+} from './GooglePlacePanel.js';
+import { InstagramTab } from './InstagramProspecting.js';
+import {
+  hourOf,
+  InstagramCell,
+  scoreDetail,
+  scoreWithInstagram,
+  useInstagramNumbers,
+  type InstagramNumbers,
+} from './ProspectInstagram.js';
+import { useInstagramFinder, withFinds } from './ProspectInstagramFind.js';
 import { ApproachPanel } from './ProspectApproachPanel.js';
 import { HistoryTab, MetricsTab } from './ProspectingHistory.js';
 
@@ -138,11 +165,35 @@ export function hiddenLine(hidden: ProspectSearchResponse['hidden']): string | n
   return `${total} ocultos: ${shown.map(([count, why]) => `${count} ${why}`).join(', ')}`;
 }
 
+/** "2 de 5 locais não responderam: Icaraí (o Google demorou demais), …"; null when all answered. */
+export function failedPlacesLine(
+  failed: ProspectSearchResponse['failedPlaces'],
+  places: number,
+): string | null {
+  if (failed.length === 0) return null;
+  const which = failed.map(({ place, code }) => `${place} (${PLACES_ERROR_LABELS[code]})`);
+  return `${failed.length} de ${places} locais não responderam: ${which.join(', ')}. As chamadas contaram na cota.`;
+}
+
+/** "a reserva expira em 12 dias" for a held prospect; null for one that holds nothing. */
+export function expiryLine(
+  prospect: Pick<Prospect, 'status' | 'updatedAt'>,
+  retention: ProspectingRetention,
+  now = new Date(),
+): string | null {
+  const at = reservationExpiresAt(prospect, retention);
+  if (!at) return null;
+  const days = Math.max(0, Math.ceil((at.getTime() - now.getTime()) / 86_400_000));
+  if (days === 0) return 'a reserva expira hoje';
+  return `a reserva expira em ${days} dia${days === 1 ? '' : 's'}`;
+}
+
 const TABS = [
   { key: 'search', label: 'Busca' },
   { key: 'prospects', label: 'Meus prospects' },
   { key: 'history', label: 'Histórico' },
   { key: 'metrics', label: 'Números' },
+  { key: 'instagram', label: 'Instagram' },
   { key: 'settings', label: 'Ajustes' },
 ] as const;
 type TabKey = (typeof TABS)[number]['key'];
@@ -157,7 +208,12 @@ export function ProspectingPage() {
   const usage = useProspectingUsage();
   const [tab, setTab] = useState<TabKey>('search');
   const [form, setForm] = useState<SearchForm>(EMPTY_FORM);
-  const tabs = TABS.filter((item) => item.key !== 'settings' || canConfigure || canQuota);
+  const canInstagram = hasPermission(user, 'prospecting.instagram_paste');
+  const tabs = TABS.filter(
+    (item) =>
+      (item.key !== 'settings' || canConfigure || canQuota) &&
+      (item.key !== 'instagram' || canInstagram),
+  );
   const counts = usageOrDash(usage.data);
 
   return (
@@ -204,6 +260,7 @@ export function ProspectingPage() {
                   form={form}
                   setForm={setForm}
                   configured={status.data?.configured}
+                  instagramDiscovery={status.data?.instagramDiscovery}
                   usage={usage.data}
                   canManage={canManage}
                 />
@@ -225,6 +282,13 @@ export function ProspectingPage() {
               />
             )}
             {tab === 'metrics' && <MetricsTab />}
+            {tab === 'instagram' && (
+              <InstagramTab
+                canPaste={hasPermission(user, 'leads.write')}
+                canManage={permissionScope(user, 'prospecting.instagram_paste') === 'all'}
+                canConfigure={hasPermission(user, 'prospect_ai.configure')}
+              />
+            )}
             {tab === 'settings' && <SettingsTab canConfigure={canConfigure} canQuota={canQuota} />}
           </div>
         </>
@@ -391,16 +455,19 @@ function SearchTab({
   form,
   setForm,
   configured,
+  instagramDiscovery,
   usage,
   canManage,
 }: {
   form: SearchForm;
   setForm: (next: SearchForm) => void;
   configured: boolean | undefined;
+  instagramDiscovery: boolean | undefined;
   usage: ProspectingUsage | undefined;
   canManage: boolean;
 }) {
   const search = useProspectSearch();
+  const settings = useProspectingSettings();
   const batch = useBatchReserve();
   const [results, setResults] = useState<Results | null>(null);
   const [selected, setSelected] = useState<string[]>([]);
@@ -476,8 +543,26 @@ function SearchTab({
     );
 
   const blocked = configured === false ? NO_KEY : null;
-  const answer = results?.answer;
+  const finds = useInstagramFinder(results?.answer.items ?? NO_ITEMS);
+  const found = useMemo(
+    () => withFinds(results?.answer.items ?? NO_ITEMS, finds),
+    [results, finds],
+  );
+  // Meta's numbers are asked again by a new search or by a new @, not by every finder answer: one
+  // that only says "no Instagram" must not re-ask the @ that came back without numbers (Meta's hold).
+  const refsKey = found.map((item) => item.instagram?.username ?? '').join('|');
+  const forNumbers = useMemo(() => found, [results, refsKey]);
+  const numbers = useInstagramNumbers(forNumbers, instagramDiscovery === true);
+  const weights = settings.data?.icp?.weights;
+  // The score with the Instagram numbers as they arrive; it orders the list (§6.3).
+  const answer = results && {
+    ...results.answer,
+    items: found
+      .map((item) => ({ ...item, icp: scoreWithInstagram(item, numbers, weights) }))
+      .sort((a, b) => b.icp.score - a.icp.score || (b.reviews ?? 0) - (a.reviews ?? 0)),
+  };
   const hidden = answer ? hiddenLine(answer.hidden) : null;
+  const failedLine = answer ? failedPlacesLine(answer.failedPlaces, answer.callsSpent) : null;
   const selectable = (answer?.items ?? []).filter(canReserveItem);
   // Only what can still be reserved: a result reserved by its own button since leaves the batch.
   const picked = selectable.filter((item) => selected.includes(item.placeId));
@@ -604,6 +689,14 @@ function SearchTab({
               {answer.items.length} empresas · {answer.callsSpent} chamadas nesta busca
             </span>
           </h2>
+          <p className="crm-sub">
+            Dados: <GoogleMapsLogo /> consultados agora e não guardados.
+          </p>
+          {failedLine && (
+            <p className="crm-error" role="alert">
+              — {failedLine}
+            </p>
+          )}
           {hidden && <p className="crm-sub">{hidden}</p>}
           {selectable.length > 0 && (
             <div className="crm-quick-row">
@@ -652,7 +745,8 @@ function SearchTab({
                     <th>Empresa</th>
                     <th>Contato</th>
                     <th className="is-num">Nota</th>
-                    <th className="is-num">ICP</th>
+                    <th className="is-num">ICP (0–100)</th>
+                    <th>Instagram</th>
                     <th>Etiquetas</th>
                     <th>Ações</th>
                   </tr>
@@ -665,6 +759,8 @@ function SearchTab({
                       selected={selected.includes(item.placeId)}
                       onToggle={canReserveItem(item) ? () => toggle(item.placeId) : null}
                       canManage={canManage}
+                      numbers={numbers}
+                      instagramEnabled={instagramDiscovery}
                       onChange={(change) => patch(item.placeId, change)}
                     />
                   ))}
@@ -672,10 +768,15 @@ function SearchTab({
               </table>
             </div>
           )}
-          <p className="crm-sub">Dados: Google Maps, consultados agora e não guardados.</p>
+          {numbers.holdUntil && (
+            <p className="crm-sub" role="status">
+              Instagram em espera até {hourOf(numbers.holdUntil)}: a Meta pediu para esperar.
+            </p>
+          )}
           <p className="crm-sub">
             De onde vem cada dado: nome, endereço, telefone, site e nota — Google (ao vivo) ·
-            Instagram, e-mail e WhatsApp do site — site da empresa · nota ICP, etiquetas e
+            Instagram, e-mail e WhatsApp do site — site da empresa · seguidores, posts, curtidas e
+            comentários — Meta (Business Discovery, com a data da leitura) · nota ICP, etiquetas e
             &quot;incompleto&quot; — regras da Wings · situação, motivo e observações — o vendedor ·
             sugestão de abordagem — IA, para revisar.
           </p>
@@ -706,6 +807,8 @@ function SearchTab({
     </>
   );
 }
+
+const NO_ITEMS: ProspectSearchItem[] = [];
 
 /** A result the seller can reserve now: free, or discarded or "sem interesse" (taken over). */
 const canReserveItem = (item: ProspectSearchItem) =>
@@ -802,6 +905,8 @@ function ResultRow({
   selected,
   onToggle,
   canManage,
+  numbers,
+  instagramEnabled,
   onChange,
 }: {
   item: ProspectSearchItem;
@@ -809,6 +914,8 @@ function ResultRow({
   /** Null when the result cannot be reserved now: no box to tick. */
   onToggle: (() => void) | null;
   canManage: boolean;
+  numbers: InstagramNumbers;
+  instagramEnabled: boolean | undefined;
   onChange: (change: Partial<ProspectSearchItem>) => void;
 }) {
   const claim = useClaimProspect();
@@ -872,8 +979,19 @@ function ResultRow({
           {ratingText(item.rating)}
           <div className="crm-sub">{item.reviews ?? '—'} avaliações</div>
         </td>
-        <td className="is-num" title={item.icp.reasons.join('\n') || 'Nenhum critério contou'}>
+        <td
+          className="is-num"
+          title={scoreDetail(
+            item.icp,
+            item.instagram
+              ? (numbers.byUsername.get(item.instagram.username)?.snapshot?.fetchedAt ?? null)
+              : null,
+          )}
+        >
           {item.icp.score}
+        </td>
+        <td>
+          <InstagramCell item={item} numbers={numbers} enabled={instagramEnabled} />
         </td>
         <td>
           {item.tags.map((tag) => (
@@ -917,6 +1035,7 @@ function ResultRow({
               <EnrichButton
                 prospectId={prospect.id}
                 website={site}
+                findTicket={item.enrichTicket ?? undefined}
                 onDone={(answer) => setEnrichment(answer.prospect.enrichment)}
               />
             )}
@@ -932,6 +1051,8 @@ function ResultRow({
           {leadOpen && prospect && (
             <LeadModal
               prospectId={prospect.id}
+              place={item}
+              instagram={item.instagram}
               enrichment={enrichment}
               onClose={() => setLeadOpen(false)}
               onCreated={(leadId) => {
@@ -944,7 +1065,7 @@ function ResultRow({
       </tr>
       {(discarding || Object.keys(enrichment).length > 0) && (
         <tr>
-          <td colSpan={7}>
+          <td colSpan={8}>
             {discarding && (
               <form
                 className="crm-quick-row"
@@ -1018,10 +1139,13 @@ function EnrichmentList({ enrichment }: { enrichment: ProspectEnrichment }) {
 function EnrichButton({
   prospectId,
   website,
+  findTicket,
   onDone,
 }: {
   prospectId: string;
   website: string;
+  /** The search item's finder ticket: the click then also tries Meta and the web for the @. */
+  findTicket?: string;
   onDone: (answer: { prospect: Prospect }) => void;
 }) {
   const enrich = useEnrichProspect();
@@ -1032,8 +1156,10 @@ function EnrichButton({
         type="button"
         className="crm-btn is-small"
         disabled={enrich.isPending}
-        title="Lê a página inicial e a de contato do site da empresa"
-        onClick={() => enrich.mutate({ id: prospectId, website }, { onSuccess: onDone })}
+        title="Lê a página inicial, a de contato e a de “sobre” do site da empresa"
+        onClick={() =>
+          enrich.mutate({ id: prospectId, website, findTicket }, { onSuccess: onDone })
+        }
       >
         {enrich.isPending ? 'Lendo o site…' : 'Enriquecer'}
       </button>
@@ -1042,6 +1168,8 @@ function EnrichButton({
           {' '}
           {enrich.data.pagesRead} {enrich.data.pagesRead === 1 ? 'página lida' : 'páginas lidas'}
           {skipped.length > 0 && `; ${skipped.join('; ')}`}
+          {enrich.data.instagramReasons &&
+            `; sem Instagram: ${enrich.data.instagramReasons.join(' ')}`}
         </span>
       )}
       {enrich.isError && <span className="crm-error"> — {googleFailure(enrich.error)}</span>}
@@ -1049,14 +1177,24 @@ function EnrichButton({
   );
 }
 
-/** Criar lead, after the first contact: what the company said, never what Google shows. */
+/**
+ * Criar lead: the form starts with what the company's own site showed (e-mail, Instagram) and is
+ * otherwise empty, all editable. Google's name, phone and site are only shown beside it as a
+ * reference, live and unsaved: the seller types what they confirmed, and only that is sent
+ * (`PROSPECT_LEAD_PREFILL_FROM_GOOGLE` turns the prefill on once Eric decides).
+ */
 function LeadModal({
   prospectId,
+  place,
+  instagram,
   enrichment,
   onClose,
   onCreated,
 }: {
   prospectId: string;
+  /** The company's live Google row: null when this screen has not read it (Meus prospects). */
+  place: Pick<PlaceResult, 'name' | 'phone' | 'website'> | null;
+  instagram: ProspectInstagramRef | null;
   enrichment: ProspectEnrichment;
   onClose: () => void;
   onCreated: (leadId: string) => void;
@@ -1064,18 +1202,26 @@ function LeadModal({
   const create = useProspectLead();
   const stages = useStages('formatacao');
   const [form, setForm] = useState({
-    companyName: '',
+    ...prospectLeadDefaults(place, enrichment, instagram),
     contactName: '',
     contactRole: '',
-    phone: '',
-    email: enrichment.email?.value ?? '',
-    instagram: enrichment.instagram?.value ?? '',
     notes: '',
     stageId: '',
     followUpAt: '',
   });
+  // "Sem contato" is the default entry; it stays unless the seller picks another stage.
+  const activeStages = (stages.data?.stages ?? []).filter((stage) => stage.active);
+  const entryStage = activeStages.find((stage) => stage.name === PROSPECT_LEAD_STAGE);
+  const stageId = form.stageId || entryStage?.id || '';
   const [optIn, setOptIn] = useState<boolean | null>(null);
   const [problem, setProblem] = useState<string | null>(null);
+  const reference = PROSPECT_LEAD_PREFILL_FROM_GOOGLE
+    ? []
+    : [
+        ['Empresa', place?.name],
+        ['Telefone', place?.phone],
+        ['Site', place?.website],
+      ].filter((line): line is [string, string] => Boolean(line[1]?.trim()));
   const field = (key: keyof typeof form, label: string, extra: { wide?: boolean } = {}) => (
     <label className={`crm-field${extra.wide ? ' is-wide' : ''}`}>
       <span>{label}</span>
@@ -1093,6 +1239,7 @@ function LeadModal({
     const followUpAt = form.followUpAt ? new Date(form.followUpAt).toISOString() : '';
     const parsed = prospectLeadSchema.safeParse({
       ...form,
+      stageId,
       followUpAt,
       whatsappOptIn: optIn ?? undefined,
     });
@@ -1109,9 +1256,16 @@ function LeadModal({
     <Modal title="Criar lead no funil Formatação" onClose={onClose}>
       <form className="crm-stack" onSubmit={submit}>
         <p className="crm-sub">
-          Preencha com o que a empresa disse no primeiro contato. Nada do Google vai para o lead.
-          Com retorno combinado, o lead ganha uma tarefa de follow-up para o dono.
+          Preencha com o que a empresa disse no primeiro contato; e-mail e Instagram vêm do site da
+          empresa. O lead entra no funil Formatação em &quot;Sem contato&quot;, com uma tarefa de
+          follow-up para o dono (no retorno combinado, ou no dia seguinte).
         </p>
+        {reference.length > 0 && (
+          <p className="crm-sub" role="note" aria-label="Referência do Google Maps">
+            Só para consulta, consultado agora no Google Maps e não salvo:{' '}
+            {reference.map(([label, value]) => `${label}: ${value}`).join(' · ')}.
+          </p>
+        )}
         <div className="crm-form-grid">
           {field('companyName', 'Empresa')}
           {field('contactName', 'Contato')}
@@ -1119,21 +1273,21 @@ function LeadModal({
           {field('phone', 'Telefone')}
           {field('email', 'E-mail')}
           {field('instagram', 'Instagram')}
+          {field('website', 'Site')}
           <label className="crm-field">
             <span>Etapa</span>
             <select
               className="crm-select"
-              value={form.stageId}
+              value={stageId}
               onChange={(event) => setForm((c) => ({ ...c, stageId: event.target.value }))}
             >
-              <option value="">Primeira etapa do funil</option>
-              {(stages.data?.stages ?? [])
-                .filter((stage) => stage.active)
-                .map((stage) => (
-                  <option key={stage.id} value={stage.id}>
-                    {stage.name}
-                  </option>
-                ))}
+              {/* The server makes "Sem contato" when the funnel has none yet. */}
+              {!entryStage && <option value="">{PROSPECT_LEAD_STAGE}</option>}
+              {activeStages.map((stage) => (
+                <option key={stage.id} value={stage.id}>
+                  {stage.name}
+                </option>
+              ))}
             </select>
           </label>
           <fieldset className="crm-field">
@@ -1317,6 +1471,8 @@ function ProspectCard({
 }) {
   const update = useUpdateProspect();
   const ficha = usePlaceDetails('prospects');
+  const settings = useProspectingSettings();
+  const expiry = settings.data ? expiryLine(prospect, settings.data.retention) : null;
   const [draft, setDraft] = useState({
     status: prospect.status,
     reason: prospect.reason ?? '',
@@ -1356,6 +1512,7 @@ function ProspectCard({
         <span className="crm-sub">
           {prospect.ownerName ?? 'Sem dono'} · desde {formatDate(prospect.createdAt)} · atualizado{' '}
           {formatDate(prospect.updatedAt)}
+          {expiry && ` · ${expiry}`}
         </span>
       </h2>
       {prospect.leadId && (
@@ -1487,6 +1644,8 @@ function ProspectCard({
       {leadOpen && (
         <LeadModal
           prospectId={prospect.id}
+          place={place}
+          instagram={null}
           enrichment={enrichment}
           onClose={() => setLeadOpen(false)}
           onCreated={() => setLeadOpen(false)}
@@ -1513,6 +1672,9 @@ function SettingsTab({ canConfigure, canQuota }: { canConfigure: boolean; canQuo
     <>
       {canConfigure && <IcpForm key={settings.data.updatedAt} initial={settings.data.icp} />}
       {canQuota && <QuotaForm key={settings.data.updatedAt} initial={settings.data.quota} />}
+      {canConfigure && (
+        <RetentionForm key={settings.data.updatedAt} initial={settings.data.retention} />
+      )}
     </>
   );
 }
@@ -1637,6 +1799,59 @@ function QuotaForm({ initial }: { initial: ProspectingQuota }) {
               type="number"
               min={0}
               max={1000}
+              step={1}
+              value={values[key]}
+              onChange={(event) => setValues((c) => ({ ...c, [key]: event.target.value }))}
+            />
+          </label>
+        ))}
+      </div>
+      <SaveRow problem={problem} saving={save.isPending} saved={save.isSuccess} />
+    </form>
+  );
+}
+
+const RETENTION_FIELDS: [keyof ProspectingRetention, string, number, number][] = [
+  ['reservedDays', 'Reserva sem atualização (dias)', 7, 365],
+  ['contactedDays', 'Contatado sem atualização (dias)', 7, 365],
+  ['enrichmentDays', 'Dados do site guardados sem atualização (dias)', 30, 730],
+];
+
+function RetentionForm({ initial }: { initial: ProspectingRetention }) {
+  const save = useSaveRetention();
+  const [values, setValues] = useState<Record<string, string>>(() =>
+    Object.fromEntries(RETENTION_FIELDS.map(([key]) => [key, String(initial[key])])),
+  );
+  const [problem, setProblem] = useState<string | null>(null);
+
+  const submit = (event: FormEvent) => {
+    event.preventDefault();
+    const parsed = prospectingRetentionSchema.safeParse(
+      Object.fromEntries(RETENTION_FIELDS.map(([key]) => [key, Number(values[key])])),
+    );
+    if (!parsed.success)
+      return setProblem(parsed.error.issues[0]?.message ?? 'Confira os valores.');
+    setProblem(null);
+    save.mutate(parsed.data, { onError: (error) => setProblem(googleFailure(error)) });
+  };
+
+  return (
+    <form className="crm-panel" onSubmit={submit} aria-label="Prazos">
+      <h2>Prazos</h2>
+      <p className="crm-sub">
+        Sem atualização no prazo, a reserva volta a ficar livre (descartada, com o motivo e as
+        notas). Os e-mails e links achados no site de quem não virou lead são apagados no prazo
+        deles: o padrão de 180 dias ainda está a validar com o advogado.
+      </p>
+      <div className="crm-form-grid">
+        {RETENTION_FIELDS.map(([key, label, min, max]) => (
+          <label key={key} className="crm-field">
+            <span>{label}</span>
+            <input
+              className="crm-input"
+              type="number"
+              min={min}
+              max={max}
               step={1}
               value={values[key]}
               onChange={(event) => setValues((c) => ({ ...c, [key]: event.target.value }))}

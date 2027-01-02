@@ -1,11 +1,23 @@
 import {
+  CONTACT_CHANNEL_LABELS,
+  CONTACT_OPT_OUT_ORIGIN_LABELS,
+  normalizeContactKey,
+  type ContactOptOutEntry,
   excludedName,
   grantedScope,
   icpScore,
+  INSTAGRAM_FROM_GOOGLE_SITE,
+  instagramOfWebsite,
+  instagramSourceOf,
   missingFields,
   nameKey,
   normalizeBrazilianPhone,
+  normalizeInstagram,
+  PROSPECT_ENRICHMENT_SOURCE,
+  PROSPECT_DEFAULT_FOLLOW_UP_HOURS,
+  PROSPECT_DEFAULT_FOLLOW_UP_TITLE,
   PROSPECT_FOLLOW_UP_TITLE,
+  PROSPECT_LEAD_STAGE,
   PROSPECT_HOLDING_STATUSES,
   PROSPECT_SEARCH_MAX_PAGES,
   PROSPECT_STATUS_LABELS,
@@ -19,6 +31,7 @@ import {
   type ProspectClaimInput,
   type ProspectEnrichment,
   type ProspectingIcp,
+  type ProspectInstagramRef,
   type ProspectLeadInput,
   type ProspectQuery,
   type ProspectSearchInput,
@@ -42,10 +55,19 @@ import {
   roles,
 } from '../../db/schema/index.js';
 import type { AgentLlm } from '../agent/llm.js';
+import { contactBlock, optOutsAmong, recordContactOptOut } from '../leads/contact-block.js';
 import { leadVisibleTo } from '../leads/access.js';
-import { addNote, changeLead, createTask, type Executor } from '../leads/crm.js';
+import {
+  addNote,
+  changeLead,
+  createTask,
+  ensureStage,
+  entryStageOf,
+  type Executor,
+} from '../leads/crm.js';
 import { ForeignLeadError, upsertLead } from '../leads/service.js';
-import type { PlacesClient } from './places-client.js';
+import { lookupsFor, outcomeOf } from './instagram-finder.js';
+import { PlacesError, type PlacesClient } from './places-client.js';
 
 /**
  * Prospecção (docs/crm/prospeccao.md). Google's answer is joined in memory with
@@ -215,15 +237,20 @@ export interface GoogleAnswer {
   results: PlaceResult[];
   repeated: number;
   nextPageToken: string | null;
+  /** The places of a sweep that failed, with Google's error: the others' results still go. */
+  failed: { place: string; error: PlacesError }[];
 }
 
-/** One call per place (the calls were reserved before); a place twice in a sweep counts once. */
+/**
+ * One call per place (the calls were reserved before); a place twice in a sweep counts once.
+ * A place that fails leaves the others standing; only when every place failed does it throw.
+ */
 export async function searchGoogle(
   places: PlacesClient,
   input: ProspectSearchInput,
 ): Promise<GoogleAnswer> {
   const sweep = input.places.length > 1;
-  const pages = await Promise.all(
+  const settled = await Promise.allSettled(
     input.places.map((place) =>
       places.searchText({
         textQuery: `${input.segment} em ${place}`,
@@ -232,6 +259,16 @@ export async function searchGoogle(
       }),
     ),
   );
+  const pages: Awaited<ReturnType<PlacesClient['searchText']>>[] = [];
+  const failed: GoogleAnswer['failed'] = [];
+  for (const [index, outcome] of settled.entries()) {
+    if (outcome.status === 'fulfilled') pages.push(outcome.value);
+    // Anything but Google's own error is a bug here: it fails the whole search, as before.
+    else if (outcome.reason instanceof PlacesError)
+      failed.push({ place: input.places[index]!, error: outcome.reason });
+    else throw outcome.reason;
+  }
+  if (pages.length === 0) throw failed[0]!.error;
   const seen = new Set<string>();
   const results: PlaceResult[] = [];
   let repeated = 0;
@@ -244,7 +281,7 @@ export async function searchGoogle(
   }
   const nextPageToken =
     !sweep && input.page < PROSPECT_SEARCH_MAX_PAGES ? (pages[0]?.nextPageToken ?? null) : null;
-  return { results, repeated, nextPageToken };
+  return { results, repeated, nextPageToken, failed };
 }
 
 function failsFilters(place: PlaceResult, input: ProspectSearchInput): boolean {
@@ -271,6 +308,14 @@ function statusTag(status: ProspectStatus, ownerName: string | null, mine: boole
       return { kind: 'status', text: PROSPECT_STATUS_LABELS[status] };
   }
 }
+
+/** "não me contate: WhatsApp, desde 29/10/2026 (pediu para sair pelo WhatsApp)". */
+const optOutTagText = (entry: ContactOptOutEntry) =>
+  `não me contate: ${CONTACT_CHANNEL_LABELS[entry.channel]}, desde ${new Date(
+    entry.since,
+  ).toLocaleDateString('pt-BR', { timeZone: 'America/Sao_Paulo' })} (${
+    CONTACT_OPT_OUT_ORIGIN_LABELS[entry.origin]
+  })`;
 
 /** Clients' phones and WhatsApps, normalised, among these (stored in any format). */
 async function clientPhonesAmong(db: Database, phones: string[]): Promise<Set<string>> {
@@ -306,6 +351,31 @@ async function leadDomainsAmong(db: Database, domains: string[]): Promise<Set<st
 }
 
 /**
+ * The company's known Instagram (§1.3): what its own site showed (saved, with the date), else
+ * Google's site field when it is an `instagram.com/<@>` profile (read live, never saved).
+ */
+function instagramRefOf(
+  enrichment: ProspectEnrichment,
+  website: string | null,
+  ticketOf: (username: string) => string,
+): ProspectInstagramRef | null {
+  const saved = enrichment.instagram ? normalizeInstagram(enrichment.instagram.value) : null;
+  if (saved)
+    return {
+      username: saved,
+      // The source saved with the @ (a guess or a web hit says so); a row with no known source
+      // is the older kind, written only by the site reader.
+      source: instagramSourceOf(enrichment.instagram?.source) ?? PROSPECT_ENRICHMENT_SOURCE,
+      at: enrichment.instagram?.at ?? null,
+      ticket: ticketOf(saved),
+    };
+  const live = instagramOfWebsite(website);
+  return live
+    ? { username: live, source: INSTAGRAM_FROM_GOOGLE_SITE, at: null, ticket: ticketOf(live) }
+    : null;
+}
+
+/**
  * Google's results with our data around them: filters and the exclusion list,
  * what is held by another seller (hidden from a seller), the tags, the ICP
  * score. Computed for this answer only.
@@ -316,6 +386,11 @@ export async function assembleSearch(
   answer: GoogleAnswer,
   input: ProspectSearchInput,
   icp: ProspectingIcp,
+  /** Signs a company's @ for this seller, so the discovery route takes it (instagram-graph.ts). */
+  ticketOf: (username: string) => string,
+  /** t086: signs a company for the Instagram finder; null while the finder is not wired (tests). */
+  findTicketOf: ((place: PlaceResult) => string) | null = null,
+  now: Date = new Date(),
 ): Promise<Pick<ProspectSearchResponse, 'items' | 'hidden'>> {
   const hidden = { excluded: 0, filtered: 0, heldByOthers: 0, repeated: answer.repeated };
   const units = new Map<string, number>();
@@ -365,6 +440,7 @@ export async function assembleSearch(
         .orderBy(asc(leads.createdAt))
     : [];
   const clientPhones = await clientPhonesAmong(db, phones);
+  const optOuts = await optOutsAmong(db, { placeIds: ids, phones });
   const leadDomains = await leadDomainsAmong(
     db,
     kept.map((place) => siteDomain(place.website)).filter((d): d is string => d !== null),
@@ -376,6 +452,8 @@ export async function assembleSearch(
     if (phone) phoneCount.set(phone, (phoneCount.get(phone) ?? 0) + 1);
   }
 
+  // What the finder kept of these companies: an @ found, or why none was (no second try).
+  const lookups = await lookupsFor(db, ids, now);
   const prospectOf = new Map(saved.map((found) => [found.row.placeId, found]));
   const leadByPlace = new Map<string, (typeof leadRows)[number]>();
   const leadByPhone = new Map<string, (typeof leadRows)[number]>();
@@ -410,6 +488,11 @@ export async function assembleSearch(
       tags.push(
         statusTag(prospect.row.status as ProspectStatus, prospect.ownerName, Boolean(mine)),
       );
+    const optOut =
+      optOuts.get(`place_id:${place.placeId}`) ??
+      (phone ? optOuts.get(`phone:${normalizeContactKey('phone', phone)}`) : undefined);
+    if (optOut && prospect?.row.status !== 'nao_contatar')
+      tags.push({ kind: 'do_not_contact', text: optOutTagText(optOut) });
     if (multiUnit) tags.push({ kind: 'multi_unit', text: 'várias unidades' });
     if (phone && (phoneCount.get(phone) ?? 0) > 1)
       tags.push({ kind: 'possible_duplicate', text: 'possível duplicidade: mesmo telefone' });
@@ -420,6 +503,16 @@ export async function assembleSearch(
         text: 'possível lead: mesmo site de uma negociação',
       });
     const enrichment = (prospect?.row.enrichment ?? {}) as ProspectEnrichment;
+    const known = instagramRefOf(enrichment, place.website, ticketOf);
+    const lookup = lookups.get(place.placeId);
+    const keptOutcome = lookup ? outcomeOf(lookup) : null;
+    const instagram =
+      known ??
+      (keptOutcome?.instagram
+        ? { ...keptOutcome.instagram, ticket: ticketOf(keptOutcome.instagram.username) }
+        : null);
+    const doNotContact = tags.some((tag) => tag.kind === 'do_not_contact');
+    const findTicket = findTicketOf?.(place) ?? null;
     items.push({
       ...place,
       missing: missingFields(place),
@@ -428,11 +521,17 @@ export async function assembleSearch(
           rating: place.rating,
           reviews: place.reviews,
           hasWebsite: Boolean(place.website),
-          hasInstagram: Boolean(enrichment.instagram),
+          // Same rule for a saved @ and a cached one: only what the company's own site showed.
+          hasInstagram: instagram?.source === PROSPECT_ENRICHMENT_SOURCE,
           multiUnit,
         },
         icp.weights,
       ),
+      instagram,
+      instagramFind: instagram || keptOutcome || doNotContact ? null : findTicket,
+      // Kept after the finder answers: the Enriquecer click still needs it to save the @ found.
+      enrichTicket: known || doNotContact ? null : findTicket,
+      instagramMiss: instagram ? null : (keptOutcome?.miss ?? null),
       tags,
       prospect: prospect
         ? {
@@ -628,6 +727,17 @@ export async function updateProspect(
     .where(sameHolding(row))
     .returning();
   if (!updated) return CHANGED;
+  // "Pediu para não ser contatado" goes to the one register, every channel, by place_id and by
+  // the linked lead's keys (docs/crm/nao-me-contate.md).
+  if (updated.status === 'nao_contatar' && row.status !== 'nao_contatar')
+    await recordContactOptOut(db, {
+      placeId: updated.placeId,
+      leadId: updated.leadId,
+      channels: ['all'],
+      origin: 'prospeccao',
+      reason: updated.reason ?? 'Pediu para não ser contatado (prospecção)',
+      createdBy: actor.employeeId,
+    });
   return { ok: true, prospect: await prospectView(db, updated, actor), previous: row };
 }
 
@@ -643,8 +753,16 @@ export async function prospectingOwners(db: Database): Promise<{ id: string; nam
 
 // --- Criar lead ---------------------------------------------------------------------------
 
-const dayOf = (at: Date) =>
+export const dayOf = (at: Date) =>
   new Intl.DateTimeFormat('pt-BR', { timeZone: 'America/Sao_Paulo' }).format(at);
+
+/** `followUpTask`: whether the owner got a follow-up task out of this conversion. */
+export interface ProspectLeadResult {
+  ok: true;
+  leadId: string;
+  created: boolean;
+  followUpTask: boolean;
+}
 
 /**
  * The lead in the Formatação funnel, from what the company said in the first
@@ -659,7 +777,7 @@ export async function convertProspect(
   row: ProspectRow,
   input: ProspectLeadInput,
   now: Date,
-): Promise<{ ok: true; leadId: string; created: boolean } | Refusal> {
+): Promise<ProspectLeadResult | Refusal> {
   if (row.status === 'virou_lead') return CONVERTED;
   if (row.status === 'nao_contatar') return DO_NOT_CONTACT;
   const stage = input.stageId
@@ -675,7 +793,9 @@ export async function convertProspect(
     .returning({ id: prospects.id });
   if (!claimed) return CHANGED;
   try {
-    return await leadOfProspect(db, actor, row, input, stage?.id ?? null, now);
+    // After the claim: a refused conversion never leaves a stage made behind it.
+    const entry = stage ?? (await prospectEntryStage(db));
+    return await leadOfProspect(db, actor, row, input, entry.id, now);
   } catch (error) {
     await db
       .update(prospects)
@@ -687,21 +807,71 @@ export async function convertProspect(
   }
 }
 
+/**
+ * The stage a lead from a prospect starts in when the seller chose none: "Sem contato" of
+ * Formatação, made if the funnel does not have it yet (never the funnel's first stage by luck).
+ */
+async function prospectEntryStage(db: Database) {
+  const named = await ensureStage(db, {
+    pipeline: 'formatacao',
+    name: PROSPECT_LEAD_STAGE,
+    position: 1,
+  });
+  return named.active ? named : entryStageOf(db, 'formatacao');
+}
+
+export interface ProspectConsent {
+  legalBasis: 'consent' | 'legitimate_interest';
+  consentedAt: Date | null;
+  consentSource: 'prospeccao';
+  consentText: string;
+}
+
+/**
+ * Merged into an existing deal: today's answer replaces a prospecting one (so a "não" reaches
+ * the WhatsApp gate). A consent from another source survives a "sim" but not a "não": the
+ * latest explicit refusal wins (Eric, 28/10). Either way it goes on the timeline.
+ */
+export async function mergeProspectConsent(
+  db: Database,
+  actor: Actor,
+  lead: {
+    id: string;
+    legalBasis: string | null;
+    consentSource: string | null;
+    consentedAt: Date | null;
+  },
+  consent: ProspectConsent,
+  optIn: boolean,
+) {
+  const { legalBasis, consentSource, consentedAt } = lead;
+  const otherConsent = legalBasis === 'consent' && consentSource !== 'prospeccao';
+  if (!(otherConsent && optIn)) await db.update(leads).set(consent).where(eq(leads.id, lead.id));
+  if (otherConsent)
+    await addNote(db, {
+      leadId: lead.id,
+      body: optIn
+        ? `Prospecção: ${consent.consentText} Mantido o consentimento anterior, de outra origem.`
+        : `Prospecção: ${consent.consentText} Substituído o consentimento anterior (origem ${consentSource ?? 'não registrada'}${consentedAt ? `, de ${dayOf(consentedAt)}` : ''}) pela recusa explícita de hoje.`,
+      authorEmployeeId: actor.employeeId,
+    });
+}
+
 async function leadOfProspect(
   db: Database,
   actor: Actor,
   row: ProspectRow,
   input: ProspectLeadInput,
-  stageId: string | null,
+  stageId: string,
   now: Date,
-): Promise<{ ok: true; leadId: string; created: boolean }> {
+): Promise<ProspectLeadResult> {
   const optIn = input.whatsappOptIn;
-  const consent = {
+  const consent: ProspectConsent = {
     legalBasis: optIn ? 'consent' : 'legitimate_interest',
     consentedAt: optIn ? now : null,
     consentSource: 'prospeccao',
     consentText: `${optIn ? 'Aceitou' : 'Não aceitou'} receber WhatsApp no primeiro contato (${dayOf(now)}). Empresa encontrada no Google Maps em ${dayOf(row.createdAt)}.`,
-  } as const;
+  };
   const result = await upsertLead(db, {
     source: 'google_places',
     externalId: row.placeId,
@@ -713,7 +883,12 @@ async function leadOfProspect(
     pipeline: 'formatacao',
     ownerEmployeeId: row.ownerEmployeeId ?? actor.employeeId,
     company: { name: input.companyName },
-    fields: input.instagram ? { instagram: input.instagram } : null,
+    // What the seller confirmed in the form: it is what the lead card's Origem shows.
+    fields: {
+      companyName: input.companyName,
+      ...(input.instagram ? { instagram: input.instagram } : {}),
+      ...(input.website ? { website: input.website } : {}),
+    },
     ...consent,
     // Only into a deal of the prospect's owner, whatever the clicker's role (a manager too).
     mergeOnlyIfOwnedBy: row.ownerEmployeeId ?? actor.employeeId,
@@ -726,23 +901,8 @@ async function leadOfProspect(
     },
   });
   const leadId = result.lead.id;
-  // Merged into an existing deal: today's answer replaces a prospecting one (so a "não" reaches
-  // the WhatsApp gate). A consent from another source survives a "sim" but not a "não": the
-  // latest explicit refusal wins (Eric, 28/10). Either way it goes on the timeline.
-  if (!result.created) {
-    const { legalBasis, consentSource, consentedAt } = result.lead;
-    const otherConsent = legalBasis === 'consent' && consentSource !== 'prospeccao';
-    if (!(otherConsent && optIn)) await db.update(leads).set(consent).where(eq(leads.id, leadId));
-    if (otherConsent)
-      await addNote(db, {
-        leadId,
-        body: optIn
-          ? `Prospecção: ${consent.consentText} Mantido o consentimento anterior, de outra origem.`
-          : `Prospecção: ${consent.consentText} Substituído o consentimento anterior (origem ${consentSource ?? 'não registrada'}${consentedAt ? `, de ${dayOf(consentedAt)}` : ''}) pela recusa explícita de hoje.`,
-        authorEmployeeId: actor.employeeId,
-      });
-  }
-  if (result.created && stageId && result.lead.stageId !== stageId)
+  if (!result.created) await mergeProspectConsent(db, actor, result.lead, consent, optIn);
+  if (result.created && result.lead.stageId !== stageId)
     await changeLead(db, {
       leadId,
       stageId,
@@ -771,15 +931,24 @@ async function leadOfProspect(
       );
   if (input.notes)
     await addNote(db, { leadId, body: input.notes, authorEmployeeId: actor.employeeId });
-  if (input.followUpAt)
+  // A new lead always gets its owner a follow-up: the agreed return, else the next day. Not when
+  // the person asked not to be contacted by any key of the lead (phone, e-mail, Instagram).
+  const wantsTask = Boolean(input.followUpAt) || result.created;
+  const followUpTask =
+    wantsTask &&
+    !(await contactBlock(db, ['phone', 'email', 'instagram'], { leadId, placeId: row.placeId }))
+      .blocked;
+  if (followUpTask)
     await createTask(db, {
       leadId,
       kind: 'follow_up',
-      title: PROSPECT_FOLLOW_UP_TITLE,
-      dueAt: new Date(input.followUpAt),
+      title: input.followUpAt ? PROSPECT_FOLLOW_UP_TITLE : PROSPECT_DEFAULT_FOLLOW_UP_TITLE,
+      dueAt: input.followUpAt
+        ? new Date(input.followUpAt)
+        : new Date(now.getTime() + PROSPECT_DEFAULT_FOLLOW_UP_HOURS * 3_600_000),
       assigneeEmployeeId: result.lead.ownerEmployeeId ?? actor.employeeId,
       createdBy: actor.employeeId,
     });
   await db.update(prospects).set({ leadId, updatedAt: now }).where(eq(prospects.id, row.id));
-  return { ok: true, leadId, created: result.created };
+  return { ok: true, leadId, created: result.created, followUpTask };
 }

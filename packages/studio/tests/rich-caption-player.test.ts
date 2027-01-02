@@ -19,6 +19,13 @@ var mockGetSharedInstance: Mock;
 var mockRelease: Mock;
 const mockFetch = vi.fn();
 
+/** 64 bytes that start with the TrueType signature, so the size/signature guard lets them through. */
+function fontBytes(): ArrayBuffer {
+	const bytes = new Uint8Array(64);
+	bytes.set([0, 1, 0, 0]);
+	return bytes.buffer;
+}
+
 vi.mock("pixi.js", async () => {
 	const createMockContainer = (): Record<string, unknown> => {
 		const children: unknown[] = [];
@@ -306,7 +313,7 @@ describe("RichCaptionPlayer", () => {
 			ok: true,
 			status: 200,
 			text: vi.fn().mockResolvedValue("1\n00:00:00,000 --> 00:00:00,400\nHello\n\n2\n00:00:00,500 --> 00:00:00,900\nWorld"),
-			arrayBuffer: vi.fn().mockResolvedValue(new ArrayBuffer(64))
+			arrayBuffer: vi.fn().mockResolvedValue(fontBytes())
 		});
 		global.fetch = mockFetch as unknown as typeof fetch;
 
@@ -337,7 +344,7 @@ describe("RichCaptionPlayer", () => {
 
 				// The declared file is fetched and registered under the resolver's family + weight —
 				// not via the built-in fallback (which would never hit this URL).
-				expect(mockFetch).toHaveBeenCalledWith("https://cdn.test/Montserrat.ttf");
+				expect(mockFetch).toHaveBeenCalledWith("https://cdn.test/Montserrat.ttf", expect.objectContaining({ signal: expect.any(AbortSignal) }));
 				expect(mockRegisterFromBytes).toHaveBeenCalledWith(expect.any(ArrayBuffer), { family: "Montserrat", weight: "700" });
 			} finally {
 				canvas.resolveCaptionFonts.mockReturnValue({ fonts: [], resolvedFamily: "Roboto", matched: false });
@@ -421,7 +428,7 @@ describe("RichCaptionPlayer", () => {
 			const player = new RichCaptionPlayer(edit, createClip(createAsset()));
 			await player.load();
 
-			expect(mockFetch).toHaveBeenCalledWith("https://cdn.test/roboto.ttf");
+			expect(mockFetch).toHaveBeenCalledWith("https://cdn.test/roboto.ttf", expect.objectContaining({ signal: expect.any(AbortSignal) }));
 		});
 
 		it("resolves font from timeline fonts by filename", async () => {
@@ -435,7 +442,7 @@ describe("RichCaptionPlayer", () => {
 			const player = new RichCaptionPlayer(edit, createClip(createAsset()));
 			await player.load();
 
-			expect(mockFetch).toHaveBeenCalledWith(expect.stringContaining("Roboto"));
+			expect(mockFetch).toHaveBeenCalledWith(expect.stringContaining("Roboto"), expect.objectContaining({ signal: expect.any(AbortSignal) }));
 		});
 
 		it("registers font with FontRegistry via registerFromBytes", async () => {
@@ -501,6 +508,23 @@ describe("RichCaptionPlayer", () => {
 
 			// @ts-expect-error accessing private property
 			expect(player.loadComplete).toBe(false);
+			errorSpy.mockRestore();
+		});
+
+		it("refuses a subtitle address that is not a public https URL (131-A02)", async () => {
+			const errorSpy = vi.spyOn(console, "error").mockImplementation();
+
+			for (const src of ["javascript:alert(1)", "http://10.0.0.5/x.srt", "http://169.254.169.254/latest"]) {
+				const asset = createAsset({ src, words: undefined } as Partial<RichCaptionAsset>);
+				const player = new RichCaptionPlayer(createMockEdit(), createClip(asset));
+				await player.load();
+
+				// @ts-expect-error accessing private property
+				expect(player.loadComplete).toBe(false);
+			}
+
+			// Nothing was requested for a refused address.
+			expect(mockFetch).not.toHaveBeenCalled();
 			errorSpy.mockRestore();
 		});
 

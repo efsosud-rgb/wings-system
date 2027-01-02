@@ -32,9 +32,18 @@ export async function createTestDatabase(): Promise<TestDatabase> {
   const name = `wings_test_${randomBytes(6).toString('hex')}`;
   const { adminUrl: admin, baseUrl } = adminUrl(source);
 
+  // CI migrates and seeds the base database once before the tests. Cloning it
+  // keeps every test database identical without running 100+ migrations in
+  // parallel, which exhausts the server's lock table (53200).
+  const template = process.env.TEST_DB_TEMPLATE;
+
   const adminClient = new pg.Client({ connectionString: admin });
   await adminClient.connect();
-  await adminClient.query(`create database "${name}"`);
+  await adminClient.query(
+    template
+      ? `create database ${adminClient.escapeIdentifier(name)} template ${adminClient.escapeIdentifier(template)}`
+      : `create database ${adminClient.escapeIdentifier(name)}`,
+  );
   await adminClient.end();
 
   const testUrl = new URL(baseUrl.toString());
@@ -51,8 +60,10 @@ export async function createTestDatabase(): Promise<TestDatabase> {
     open -= 1;
     if (!open) allClosed();
   });
-  await migrate(db, { migrationsFolder: resolve(import.meta.dirname, '../../migrations') });
-  await seed(db);
+  if (!template) {
+    await migrate(db, { migrationsFolder: resolve(import.meta.dirname, '../../migrations') });
+    await seed(db);
+  }
 
   return {
     db,

@@ -59,7 +59,7 @@ export const metaLeadgenEvents = pgTable(
     rdOutcome: text('rd_outcome'),
   },
   (table) => [
-    uniqueIndex('meta_leadgen_events_leadgen_uq').on(table.leadgenId),
+    uniqueIndex('meta_leadgen_events_leadgen_uq').on(table.tenantId, table.leadgenId),
     index('meta_leadgen_events_status_idx').on(table.status, table.nextAttemptAt),
     index('meta_leadgen_events_received_idx').on(table.receivedAt),
   ],

@@ -8,6 +8,7 @@ import type {
   ProspectingIcp,
   ProspectingMetrics,
   ProspectingQuota,
+  ProspectingRetention,
   ProspectingSettings,
   ProspectingUsage,
   ProspectLeadInput,
@@ -31,6 +32,8 @@ import { api, noteUnauthorized } from './client.js';
 export interface ProspectingStatus {
   configured: boolean;
   aiConfigured: boolean;
+  /** Business Discovery (Instagram numbers in the score) is on and configured. */
+  instagramDiscovery: boolean;
 }
 
 export interface ProspectOwner {
@@ -72,6 +75,8 @@ function useSaveSettings<T>(path: string) {
 
 export const useSaveIcp = () => useSaveSettings<ProspectingIcp>('/prospecting/settings/icp');
 export const useSaveQuota = () => useSaveSettings<ProspectingQuota>('/prospecting/settings/quota');
+export const useSaveRetention = () =>
+  useSaveSettings<ProspectingRetention>('/prospecting/settings/retention');
 
 /** The seller's sentence turned into search parameters; it fills the form only on a click. */
 export function useParseProspectQuery() {
@@ -196,8 +201,12 @@ export const useUpdateProspect = () =>
   );
 
 export const useEnrichProspect = () =>
-  useProspectMutation(({ id, website }: { id: string; website: string }) =>
-    api.post<ProspectEnrichResponse>(`/prospecting/prospects/${id}/enrich`, { website }),
+  useProspectMutation(
+    ({ id, website, findTicket }: { id: string; website: string; findTicket?: string }) =>
+      api.post<ProspectEnrichResponse>(`/prospecting/prospects/${id}/enrich`, {
+        website,
+        findTicket,
+      }),
   );
 
 export const useProspectLead = () =>

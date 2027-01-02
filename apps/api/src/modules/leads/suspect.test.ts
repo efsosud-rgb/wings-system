@@ -4,7 +4,7 @@ import { WINGS_CLIENT_ID } from '@wings/shared';
 import { eq, inArray, sql } from 'drizzle-orm';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import type { Database } from '../../db/client.js';
-import { leadEvents, leads } from '../../db/schema/index.js';
+import { clients, leadEvents, leads } from '../../db/schema/index.js';
 import { createTestDatabase, type TestDatabase } from '../../test/db.js';
 import { loadLead, upsertLead } from './service.js';
 import { hasCapitalDdd, hasRobotEmail, inBurst, suspectReasonsOf } from './suspect.js';
@@ -33,7 +33,7 @@ let counter = 0;
 const robotEmail = () => `fulano.detal${String(1_000_000_000 + ++counter)}@gmail.com`;
 const capitalPhone = () => `2198${String(1_000_000 + ++counter).slice(-7)}`;
 
-const arrive = (extra: Record<string, unknown>) =>
+const arrive = (extra: { clientId?: string } & Record<string, unknown>) =>
   upsertLead(db, {
     source: 'rd_station',
     channel: 'landing_page',
@@ -127,6 +127,37 @@ describe('on arrival', () => {
     expect(events.filter((event) => event.kind === 'lead.suspect_marked')).toHaveLength(4);
     const loaded = await loadLead(db, ids[0]!);
     expect(loaded?.lead.suspect?.reasons).toEqual(['robot_email', 'capital_ddd', 'burst']);
+  });
+
+  it("never marks another client's lead, even with no landing page (061-A02)", async () => {
+    const [other] = await db
+      .insert(clients)
+      .values({ name: 'Outro Cliente', slug: `outro-cliente-${Date.now()}` })
+      .returning();
+    const start = new Date(Date.UTC(2026, 10, 12, 14, 0, 0));
+    const phoneOf = (n: number) => `2197${String(1_000_000 + n).slice(-7)}`;
+    // Three of the other client's robot leads without a page, inside the window.
+    const theirs: string[] = [];
+    for (let i = 0; i < 3; i += 1) {
+      const born = await arrive({
+        email: robotEmail(),
+        phone: phoneOf(i),
+        clientId: other!.id,
+        attribution: { utmSource: 'facebook' },
+        enteredAt: new Date(start.getTime() + i * 40_000),
+        enteredAtSource: 'rd_conversion',
+      });
+      theirs.push(born.lead.id);
+    }
+    // A fourth of this client, with no page, arrives in the same window: only its own page/client counts.
+    const ours = await arrive({
+      email: robotEmail(),
+      phone: phoneOf(99),
+      attribution: { utmSource: 'facebook' },
+      enteredAt: new Date(start.getTime() + 3 * 40_000),
+      enteredAtSource: 'rd_conversion',
+    });
+    for (const id of [...theirs, ours.lead.id]) expect((await rowOf(id))?.suspectAt).toBeNull();
   });
 
   it('marks a lone lead that came by direct traffic, not a real person', async () => {

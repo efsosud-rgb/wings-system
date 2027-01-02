@@ -216,8 +216,8 @@ export const leads = pgTable(
     updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
   },
   (table) => [
-    uniqueIndex('leads_source_external_uq').on(table.source, table.externalId),
-    uniqueIndex('leads_rd_deal_uq').on(table.rdDealId),
+    uniqueIndex('leads_source_external_uq').on(table.tenantId, table.source, table.externalId),
+    uniqueIndex('leads_rd_deal_uq').on(table.tenantId, table.rdDealId),
     uniqueIndex('leads_form_ref_uq')
       .on(table.formRef)
       .where(sql`${table.formRef} is not null`),
@@ -246,6 +246,7 @@ export const leads = pgTable(
 export const leadEvents = pgTable(
   'lead_events',
   {
+    tenantId: tenantId(),
     id: uuid('id').primaryKey().defaultRandom(),
     leadId: uuid('lead_id')
       .notNull()
@@ -255,7 +256,81 @@ export const leadEvents = pgTable(
     actorEmployeeId: uuid('actor_employee_id').references(() => employees.id),
     detail: jsonb('detail').notNull().default({}),
   },
-  (table) => [index('lead_events_lead_idx').on(table.leadId, table.at)],
+  (table) => [index('lead_events_lead_idx').on(table.tenantId, table.leadId, table.at)],
+);
+
+/**
+ * Append-only trail of the edits to a lead's contact data made on the ficha (t089): who, when, field
+ * and the value before and after. Personal data, so it is read only through the lead's own route
+ * (`GET /leads/:id/contact-changes`, in the caller's scope) and has no GRANT to `wings_ro` and no
+ * view: no report, BI or staging query reads it. The timeline event carries field names only.
+ */
+export const leadContactChanges = pgTable(
+  'lead_contact_changes',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    leadId: uuid('lead_id')
+      .notNull()
+      .references(() => leads.id),
+    /** A LeadContactField: name | phone | email | instagram | website. */
+    field: text('field').notNull(),
+    oldValue: text('old_value'),
+    newValue: text('new_value'),
+    actorEmployeeId: uuid('actor_employee_id').references(() => employees.id),
+    at: timestamp('at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => [
+    index('lead_contact_changes_lead_idx').on(table.leadId, table.at),
+    check(
+      'lead_contact_changes_field_check',
+      sql`${table.field} in ('name', 'phone', 'email', 'instagram', 'website')`,
+    ),
+  ],
+);
+
+/**
+ * The one "não me contate" register (docs/crm/nao-me-contate.md, Eric 29/10). One row per channel
+ * and key (`lead` id, phone, e-mail, Instagram user, place_id, CNPJ), the value in the form
+ * `normalizeContactKey` gives it. Never updated but to revoke; `contactBlock` reads it together
+ * with the older sources (`wa_contacts.opt_out_at`, prospect `nao_contatar`), which stay as they are.
+ */
+export const contactOptOuts = pgTable(
+  'contact_opt_outs',
+  {
+    tenantId: tenantId(),
+    id: uuid('id').primaryKey().defaultRandom(),
+    /** A ContactChannel: all | whatsapp | phone | email | instagram. */
+    channel: text('channel').notNull(),
+    /** A ContactKeyKind: lead | phone | email | instagram_user | place_id | cnpj. */
+    keyKind: text('key_kind').notNull(),
+    keyValue: text('key_value').notNull(),
+    reason: text('reason'),
+    /** A ContactOptOutOrigin: crm | whatsapp_palavra | prospeccao | instagram | importacao. */
+    origin: text('origin').notNull(),
+    /** Null when the system recorded it (a SAIR on WhatsApp). */
+    createdBy: uuid('created_by').references(() => employees.id),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+    revokedAt: timestamp('revoked_at', { withTimezone: true }),
+    revokedBy: uuid('revoked_by').references(() => employees.id),
+    revokedReason: text('revoked_reason'),
+  },
+  (table) => [
+    uniqueIndex('contact_opt_outs_active_uq')
+      .on(table.tenantId, table.channel, table.keyKind, table.keyValue)
+      .where(sql`${table.revokedAt} is null`),
+    check(
+      'contact_opt_outs_channel_check',
+      sql`${table.channel} in ('all', 'whatsapp', 'phone', 'email', 'instagram')`,
+    ),
+    check(
+      'contact_opt_outs_key_kind_check',
+      sql`${table.keyKind} in ('lead', 'phone', 'email', 'instagram_user', 'place_id', 'cnpj')`,
+    ),
+    check(
+      'contact_opt_outs_origin_check',
+      sql`${table.origin} in ('crm', 'whatsapp_palavra', 'prospeccao', 'instagram', 'importacao')`,
+    ),
+  ],
 );
 
 /**
@@ -372,7 +447,7 @@ export const leadTrackingLinks = pgTable(
     createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
   },
   (table) => [
-    uniqueIndex('lead_tracking_links_code_uq').on(table.code),
+    uniqueIndex('lead_tracking_links_code_uq').on(table.tenantId, table.code),
     index('lead_tracking_links_client_idx').on(table.clientId),
   ],
 );
@@ -388,9 +463,8 @@ export const leadEnrichmentLedger = pgTable(
   {
     tenantId: tenantId(),
     id: uuid('id').primaryKey().defaultRandom(),
-    leadId: uuid('lead_id')
-      .notNull()
-      .references(() => leads.id),
+    /** Null for a spend that belongs to no lead: the Prospecção Instagram finder's paid search (t090). */
+    leadId: uuid('lead_id').references(() => leads.id),
     jobId: uuid('job_id').references(() => jobs.id),
     /** zapi_profile | ddd | email_domain | web_search | brasilapi_cnpj */
     step: text('step').notNull(),
