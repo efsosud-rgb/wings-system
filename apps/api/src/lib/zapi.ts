@@ -48,7 +48,8 @@ export class ZapiClient {
 
   async sendText(phone: string, message: string): Promise<{ messageId?: string }> {
     const normalized = normalizeBrazilianPhone(phone);
-    if (!normalized) throw new Error(`invalid phone number: ${phone}`);
+    // Never the number itself: approvals store this message and the CLI prints it.
+    if (!normalized) throw new Error('invalid_phone');
 
     // Instance id and token sit in the path — Z-API's design, not ours — so the
     // URL itself is a secret and must never be logged.

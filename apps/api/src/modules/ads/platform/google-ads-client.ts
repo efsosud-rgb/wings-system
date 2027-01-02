@@ -515,7 +515,7 @@ export class GoogleAdsPlatformClient implements AdsPlatformClient, PreflightCapa
 
   /** One day of one ad: spend, impressions, clicks and conversions (the site's lead form). */
   private async adInsights(sinceDate: string, untilDate?: string): Promise<InsightRow[]> {
-    const until = untilDate ?? this.today();
+    const { since, until } = this.dateBounds(sinceDate, untilDate);
     const rows = await this.reader.search<{
       adGroupAd?: { ad?: { id?: string } };
       segments?: { date?: string };
@@ -529,7 +529,7 @@ export class GoogleAdsPlatformClient implements AdsPlatformClient, PreflightCapa
       SELECT ad_group_ad.ad.id, segments.date, metrics.cost_micros, metrics.impressions,
              metrics.clicks, metrics.conversions
         FROM ad_group_ad
-       WHERE segments.date BETWEEN '${sinceDate}' AND '${until}'
+       WHERE segments.date BETWEEN '${since}' AND '${until}'
     `);
     return rows.flatMap((row) => {
       const entityId = row.adGroupAd?.ad?.id;

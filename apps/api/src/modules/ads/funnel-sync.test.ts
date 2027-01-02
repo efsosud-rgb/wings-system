@@ -1,9 +1,15 @@
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import type { Database } from '../../db/client.js';
 import { campaignLeads, ga4TrafficDaily, rdCrmDeals } from '../../db/schema/index.js';
 import type { Ga4Client } from '../../lib/ga4.js';
 import { createTestDatabase, type TestDatabase } from '../../test/db.js';
-import { platformOfRdLabels, syncGa4Traffic, syncRdCrmDeals } from './funnel-sync.js';
+import {
+  platformOfRdLabels,
+  RD_MAX_PAGES,
+  rdAllPages,
+  syncGa4Traffic,
+  syncRdCrmDeals,
+} from './funnel-sync.js';
 
 let harness: TestDatabase;
 let db: Database;
@@ -170,6 +176,51 @@ describe('RD CRM deals into rd_crm_deals', () => {
   });
 });
 
+describe('reading every page of RD deals', () => {
+  const pageOf = (ids: string[], next?: string) => ({
+    deals: ids.map((id) => ({ id, name: null, win: null, created_at: '2026-09-28T10:00:00Z' })),
+    has_more: next !== undefined,
+    ...(next !== undefined ? { next_page: next } : {}),
+  });
+
+  it('follows next_page until it stops', async () => {
+    const answers = [pageOf(['a'], 'p2'), pageOf(['b'], 'p3'), pageOf(['c'])];
+    const get = (async () => answers.shift()!) as <R>() => Promise<R>;
+    await expect(rdAllPages<{ id: string }>(get, {})).resolves.toEqual([
+      { id: 'a', name: null, win: null, created_at: '2026-09-28T10:00:00Z' },
+      { id: 'b', name: null, win: null, created_at: '2026-09-28T10:00:00Z' },
+      { id: 'c', name: null, win: null, created_at: '2026-09-28T10:00:00Z' },
+    ]);
+  });
+
+  it('stops when RD sends back the cursor it just read', async () => {
+    const warn = vi.fn();
+    let calls = 0;
+    const get = (async () => {
+      calls += 1;
+      return pageOf([`deal${calls}`], 'stuck');
+    }) as <R>() => Promise<R>;
+    const rows = await rdAllPages<{ id: string }>(get, {}, warn);
+    // The repeated cursor is caught after the second page, not after forever.
+    expect(calls).toBe(2);
+    expect(rows.map((row) => row.id)).toEqual(['deal1', 'deal2']);
+    expect(warn).toHaveBeenCalledWith(expect.stringContaining('next_page repetido'));
+  });
+
+  it('stops at the page ceiling when every answer moves on', async () => {
+    const warn = vi.fn();
+    let calls = 0;
+    const get = (async () => {
+      calls += 1;
+      return pageOf([`deal${calls}`], `p${calls + 1}`);
+    }) as <R>() => Promise<R>;
+    const rows = await rdAllPages<{ id: string }>(get, {}, warn);
+    expect(calls).toBe(RD_MAX_PAGES);
+    expect(rows).toHaveLength(RD_MAX_PAGES);
+    expect(warn).toHaveBeenCalledWith(expect.stringContaining(`teto de ${RD_MAX_PAGES}`));
+  });
+});
+
 describe('rdCrmGetter', () => {
   it('reads again after a timeout (a GET is safe to repeat), and names only the path when it gives up', async () => {
     const { rdCrmGetter } = await import('./funnel-sync.js');
@@ -185,4 +236,61 @@ describe('rdCrmGetter', () => {
     await expect(rdCrmGetter('t', flaky)('/users', {})).resolves.toEqual({ ok: true });
     expect(calls).toBe(2);
   }, 15_000);
+});
+
+describe('a deal with an unreadable date', () => {
+  const ask = (created_at: string | null) => ({
+    id: 'bad',
+    name: 'Negócio',
+    win: null,
+    created_at: created_at as string,
+    closed_at: null,
+    deal_stage: { id: 's1' },
+    deal_source: { name: 'Busca Paga | Google' },
+  });
+
+  it('is skipped with a warning, and the good deals of the batch are still stored', async () => {
+    const pipelines = [{ name: 'Formatação', deal_stages: [{ id: 's1', name: 'Sem contato' }] }];
+    const fetchImpl = (async (input: unknown) => {
+      const url = new URL(String(input));
+      if (url.pathname.endsWith('/deal_pipelines')) return Response.json(pipelines);
+      return Response.json({
+        deals: [ask('2026-09-28T10:00:00Z'), ask(''), ask(null), ask('not-a-date')],
+        has_more: false,
+      });
+    }) as typeof fetch;
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const read = await syncRdCrmDeals(db, {
+      token: 't',
+      since: '2026-09-01',
+      until: '2026-09-30',
+      fetchImpl,
+    });
+    warn.mockRestore();
+    expect(read.deals).toBe(1);
+    expect(read.raw.map((deal) => deal.id)).toEqual(['bad']);
+    const rows = await db.select().from(rdCrmDeals);
+    expect(rows.filter((row) => row.rdId === 'bad').length).toBe(1);
+  });
+
+  it('a closed_at that does not parse drops the deal too', async () => {
+    const fetchImpl = (async (input: unknown) => {
+      const url = new URL(String(input));
+      if (url.pathname.endsWith('/deal_pipelines')) return Response.json([]);
+      return Response.json({
+        deals: [{ ...ask('2026-09-28T10:00:00Z'), id: 'closed-bad', closed_at: 'nope' }],
+        has_more: false,
+      });
+    }) as typeof fetch;
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const read = await syncRdCrmDeals(db, {
+      token: 't',
+      since: '2026-09-01',
+      until: '2026-09-30',
+      fetchImpl,
+    });
+    warn.mockRestore();
+    expect(read.deals).toBe(0);
+    expect(read.raw).toEqual([]);
+  });
 });

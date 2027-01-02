@@ -33,7 +33,7 @@ import {
 } from '../../db/schema/index.js';
 import { paramsOfAddress } from '../../lib/query-params.js';
 import type { SecretBox } from '../../lib/secret-box.js';
-import { platformOfRdLabels, rdCrmGetter, type RdPipeline } from './funnel-sync.js';
+import { platformOfRdLabels, rdAllPages, rdCrmGetter, type RdPipeline } from './funnel-sync.js';
 
 /**
  * Leads das Campanhas: every 15 minutes (with `ingest-cli --reconcile-only`),
@@ -815,19 +815,12 @@ async function syncRdDeals(
     })
       .format(at)
       .replace(' ', 'T');
-  const deals: RdDeal[] = [];
-  let next: string | null = null;
-  do {
-    const page: { deals?: RdDeal[]; has_more?: boolean; next_page?: string } = await get('/deals', {
-      limit: '200',
-      created_at_period: 'true',
-      start_date: saoPaulo(since),
-      end_date: saoPaulo(now),
-      ...(next ? { next_page: next } : {}),
-    });
-    deals.push(...(page.deals ?? []));
-    next = page.has_more && page.next_page ? page.next_page : null;
-  } while (next);
+  const deals = await rdAllPages<RdDeal>(get, {
+    limit: '200',
+    created_at_period: 'true',
+    start_date: saoPaulo(since),
+    end_date: saoPaulo(now),
+  });
 
   const formatacao = deals.filter(
     (deal) =>
