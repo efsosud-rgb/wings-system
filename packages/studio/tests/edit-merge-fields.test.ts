@@ -8,6 +8,7 @@
  * The system uses dual storage: originalEdit stores templates, clipConfiguration stores resolved values.
  */
 
+import { applyMergeFields } from "@core/merge";
 import { ShotstackEdit } from "@core/shotstack-edit";
 import { PlayerType } from "@canvas/players/player";
 import type { EventEmitter } from "@core/events/event-emitter";
@@ -929,6 +930,45 @@ describe("Edit Merge Fields", () => {
 			const { commandIndex: afterIndex } = getEditState(edit);
 			// No commands added for non-existent field
 			expect(afterIndex).toBe(beforeIndex);
+		});
+
+		describe("with a $ pattern in the default value (148-A01)", () => {
+			// `String.replace` reads `$&`, `` $` ``, `$'`, `$$` and `$n` inside the
+			// replacement as patterns. The default value comes from the project file,
+			// so `{{ TITLE }}` would come back as something else entirely.
+			for (const defaultValue of ["A $& B", "A $` B", "A $' B", "A $$ B", "A $1 B"]) {
+				it(`restores ${JSON.stringify(defaultValue)} literally`, async () => {
+					await edit.addClip(0, createTextClip(0, 3, "Original"));
+
+					const clipId = getClipIdOrFail(edit, 0, 0);
+					await edit.applyMergeField(clipId, "asset.text", "TITLE", defaultValue);
+
+					await edit.deleteMergeFieldGlobally("TITLE");
+
+					const player = edit.getPlayerClip(0, 0);
+					expect((player?.clipConfiguration.asset as { text?: unknown }).text).toBe(defaultValue);
+				});
+			}
+		});
+	});
+
+	describe("applyMergeFields()", () => {
+		it("keeps a $ pattern in a replace value literal", () => {
+			const result = applyMergeFields({ text: "Hello {{ TITLE }} world" }, [{ find: "TITLE", replace: "A $& B" }]);
+
+			expect(result.text).toBe("Hello A $& B world");
+		});
+
+		it("treats a dot in find as a literal, not as any character", () => {
+			const result = applyMergeFields({ text: "{{ A.B }}{{ AXB }}" }, [{ find: "A.B", replace: "hit" }]);
+
+			expect(result.text).toBe("hit{{ AXB }}");
+		});
+
+		it("treats parentheses in find as literal text", () => {
+			const result = applyMergeFields({ text: "{{ API (v1) }}" }, [{ find: "API (v1)", replace: "ok" }]);
+
+			expect(result.text).toBe("ok");
 		});
 	});
 

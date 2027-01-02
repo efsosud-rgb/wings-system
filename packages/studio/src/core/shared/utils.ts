@@ -1,3 +1,6 @@
+import { RESERVED_OBJECT_KEYS, hasReservedKey } from "./prototype-keys";
+import { checkUrlAllowed, redactUrl } from "./url-policy";
+
 /** @internal */
 function isObject(item: unknown): item is Record<string, unknown> {
 	return Boolean(item && typeof item === "object" && !Array.isArray(item));
@@ -10,7 +13,7 @@ export function deepMerge<T extends Record<string, unknown>, U extends Record<st
 	if (isObject(target) && isObject(source)) {
 		Object.keys(source).forEach(key => {
 			// Prevent prototype pollution
-			if (key === "__proto__" || key === "constructor" || key === "prototype") {
+			if (RESERVED_OBJECT_KEYS.has(key)) {
 				return;
 			}
 
@@ -44,6 +47,10 @@ export function deepMerge<T extends Record<string, unknown>, U extends Record<st
  */
 export function setNestedValue(obj: unknown, path: string, value: unknown): void {
 	const parts = path.split(".");
+	// The path comes from outside (a merge field's property path); a reserved
+	// segment would write onto Object.prototype and reach every object on the page.
+	if (hasReservedKey(path)) return;
+
 	let current: unknown = obj;
 	for (let i = 0; i < parts.length - 1; i += 1) {
 		if (current === null || current === undefined || typeof current !== "object") return;
@@ -171,12 +178,11 @@ export interface UrlValidationResult {
  * @internal
  */
 export async function validateAssetUrl(url: string): Promise<UrlValidationResult> {
-	// Basic URL format validation
-	try {
-		// eslint-disable-next-line no-new -- URL constructor validates format
-		new URL(url);
-	} catch {
-		return { valid: false, error: "Invalid URL format" };
+	// Same address rule as every other external value: https only, no intranet.
+	// Without it the editor's HEAD request would probe the user's inner network.
+	const policy = checkUrlAllowed(url, "media");
+	if (!policy.allowed) {
+		return { valid: false, error: policy.reason ?? "Invalid URL format" };
 	}
 
 	// Check accessibility via HEAD request
@@ -220,7 +226,8 @@ export async function warnIfCorsBlocked(url: string, onBlocked?: () => void): Pr
 			await fetch(url, { method: "HEAD", mode: "no-cors" });
 			onBlocked?.();
 			console.warn(
-				`[AssetLoader] "${url}" is reachable but its server does not send CORS headers, so the browser blocks it. ` +
+				// Host and file name only: a media address is usually pre-signed (139-A04).
+				`[AssetLoader] "${redactUrl(url)}" is reachable but its server does not send CORS headers, so the browser blocks it. ` +
 					`Add a CORS rule to the bucket/CDN allowing this origin, or ingest the file with the Shotstack Ingest API.`
 			);
 		} catch {

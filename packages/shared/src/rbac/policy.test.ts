@@ -397,7 +397,9 @@ describe('loginEmailChangeDenial — who may re-point a login', () => {
       currentRole: 'vendedor_formatacao',
       isSectorManager: true,
     } as const;
-    expect(loginEmailChangeDenial(formatacaoManager, subManager)).toBeNull();
+    // ...but not on a seller: their level holds leads powers the Formatação manager lacks, and
+    // taking the login would hand them over (security audit 2026-10-27, A2).
+    expect(loginEmailChangeDenial(formatacaoManager, subManager)).toBe('role_permissions_exceed');
     // RH/DP: every flag power company-wide, roles.assign through assign_roles.
     expect(loginEmailChangeDenial(rhDp, managerSeller)).toBeNull();
     expect(loginEmailChangeDenial(adminMaster, managerSeller)).toBeNull();
@@ -419,7 +421,7 @@ describe('loginEmailChangeDenial — who may re-point a login', () => {
     expect(loginEmailChangeDenial(gerente, seller)).toBeNull();
     expect(
       loginEmailChangeDenial(formatacaoManager, { ...tiPeer, currentRole: 'vendedor_formatacao' }),
-    ).toBeNull();
+    ).toBe('role_permissions_exceed'); // a seller's leads powers are not the manager's (A2)
     expect(loginEmailChangeDenial(adminMaster, director)).toBeNull();
     expect(loginEmailChangeDenial(adminMaster, anAdmin)).toBeNull();
     const lastAdminSelf = {
@@ -456,6 +458,92 @@ describe('statusChangeDenial — switching someone off or back on', () => {
     expect(statusChangeDenial(marketingManager, comercial, 'active', 'inactive')).toBe(
       'out_of_scope',
     );
+  });
+});
+
+describe('audit rule A11 (2026-10-29) — only an Admin Master switches a Diretoria account off or on', () => {
+  const aDiretoria = { sector: 'diretoria', currentRole: 'diretoria' } as const;
+
+  it('refuses RH/DP and Diretoria itself, in both directions', () => {
+    expect(statusChangeDenial(rhDp, aDiretoria, 'active', 'inactive')).toBe('diretoria_account');
+    expect(statusChangeDenial(rhDp, aDiretoria, 'inactive', 'active')).toBe('diretoria_account');
+    expect(statusChangeDenial(rhDp, aDiretoria, 'on_leave', 'inactive')).toBe('diretoria_account');
+    // Diretoria holds no employees.deactivate at all, so it is refused earlier than A11.
+    expect(statusChangeDenial(diretor, aDiretoria, 'active', 'inactive')).not.toBeNull();
+    expect(statusChangeDenial(diretor, aDiretoria, 'inactive', 'active')).not.toBeNull();
+  });
+
+  it('refuses a flagged manager too: any role but Admin Master', () => {
+    const flagged = actor('gerente_comercial', 'comercial', { id: 'emp-ger-mgr', manager: true });
+    expect(
+      statusChangeDenial(flagged, { sector: 'comercial', currentRole: 'diretoria' }, 'active', 'inactive'),
+    ).not.toBeNull();
+  });
+
+  it('lets the Admin Master do it', () => {
+    expect(statusChangeDenial(adminMaster, aDiretoria, 'active', 'inactive')).toBeNull();
+    expect(statusChangeDenial(adminMaster, aDiretoria, 'inactive', 'active')).toBeNull();
+  });
+
+  it('leaves active ↔ on leave an ordinary edit, and other levels to RH/DP', () => {
+    expect(statusChangeDenial(rhDp, aDiretoria, 'active', 'on_leave')).toBeNull();
+    expect(statusChangeDenial(rhDp, aDiretoria, 'inactive', 'inactive')).toBeNull();
+    expect(
+      statusChangeDenial(rhDp, { sector: 'comercial', currentRole: 'gerente_comercial' }, 'active', 'inactive'),
+    ).toBeNull();
+  });
+});
+
+describe('security audit 2026-10-27 — powers the manager lacks (A2) and people above (A3)', () => {
+  const comercial = { sector: 'comercial' } as const;
+
+  it('refuses a lower level that holds a power the manager lacks, or holds it wider', () => {
+    expect(roleChangeDenial(gerente, comercial, 'marketing')).toBe('role_permissions_exceed');
+    expect(roleChangeDenial(gerente, comercial, 'formatacao_juridico')).toBe(
+      'role_permissions_exceed',
+    );
+    expect(roleChangeDenial(marketingManager, { sector: 'marketing' }, 'vendedor_expansao')).toBe(
+      'role_permissions_exceed',
+    );
+    expect(
+      roleChangeDenial(
+        gerente,
+        { employeeId: 'emp-x', sector: 'comercial', currentRole: 'vendedor_expansao' },
+        'formatacao_juridico',
+      ),
+    ).toBe('role_permissions_exceed');
+  });
+
+  it('keeps the levels within the manager’s powers, and the wide holders as they were', () => {
+    expect(roleChangeDenial(gerente, comercial, 'vendedor_expansao')).toBeNull();
+    expect(roleChangeDenial(gerente, comercial, 'vendedor_formatacao')).toBeNull();
+    expect(roleChangeDenial(rhDp, comercial, 'marketing')).toBeNull();
+    expect(roleChangeDenial(adminMaster, comercial, 'formatacao_juridico')).toBeNull();
+  });
+
+  it('a flagged manager switches off or on nobody above them, and still a colleague of their level', () => {
+    const flaggedSeller = actor('vendedor_expansao', 'comercial', {
+      id: 'emp-v-mgr',
+      manager: true,
+    });
+    const aboveThem = { sector: 'comercial', currentRole: 'gerente_comercial' } as const;
+    const peer = { sector: 'comercial', currentRole: 'vendedor_expansao' } as const;
+    expect(statusChangeDenial(flaggedSeller, aboveThem, 'active', 'inactive')).toBe(
+      'role_rank_too_high',
+    );
+    expect(statusChangeDenial(flaggedSeller, aboveThem, 'inactive', 'active')).toBe(
+      'role_rank_too_high',
+    );
+    expect(
+      statusChangeDenial(
+        flaggedSeller,
+        { sector: 'comercial', currentRole: 'diretoria' },
+        'active',
+        'inactive',
+      ),
+    ).toBe('protected_role');
+    expect(statusChangeDenial(flaggedSeller, peer, 'active', 'inactive')).toBeNull();
+    expect(statusChangeDenial(rhDp, aboveThem, 'active', 'inactive')).toBeNull();
   });
 });
 

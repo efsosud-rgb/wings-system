@@ -12,6 +12,13 @@ let mockRenderFrame: Mock<Promise<unknown[]>, [unknown, number, number]>;
 let mockOpenTypeParse: Mock<{ tables: Record<string, unknown> }, [ArrayBuffer]>;
 const mockFetch = vi.fn();
 
+/** 64 bytes that start with the TrueType signature, so the size/signature guard lets them through. */
+function fontBytes(): ArrayBuffer {
+	const bytes = new Uint8Array(64);
+	bytes.set([0, 1, 0, 0]);
+	return bytes.buffer;
+}
+
 vi.mock("pixi.js", async () => {
 	const createMockContainer = (): Record<string, unknown> => {
 		const children: unknown[] = [];
@@ -230,7 +237,7 @@ describe("RichTextPlayer font caching", () => {
 		mockFetch.mockResolvedValue({
 			ok: true,
 			status: 200,
-			arrayBuffer: vi.fn().mockResolvedValue(new ArrayBuffer(64))
+			arrayBuffer: vi.fn().mockResolvedValue(fontBytes())
 		});
 		global.fetch = mockFetch as unknown as typeof fetch;
 
@@ -338,7 +345,7 @@ describe("RichTextPlayer font caching", () => {
 		mockFetch.mockResolvedValue({
 			ok: true,
 			status: 200,
-			arrayBuffer: vi.fn().mockResolvedValue(new ArrayBuffer(64))
+			arrayBuffer: vi.fn().mockResolvedValue(fontBytes())
 		});
 		(RichTextPlayer as unknown as { fontCapabilityCache: Map<string, Promise<boolean>> }).fontCapabilityCache.clear();
 

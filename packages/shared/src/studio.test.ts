@@ -13,6 +13,17 @@ describe('segmentsToSrt', () => {
     );
   });
 
+  it('rounds the milliseconds into the next second, never writing ,1000', () => {
+    const srt = segmentsToSrt([{ start: 59.9996, end: 61.0004, text: 'x' }]);
+    expect(srt).toContain('00:01:00,000 --> 00:01:01,000');
+    expect(srt).not.toContain(',1000');
+  });
+
+  it('rolls a rounded time into the next hour too', () => {
+    const srt = segmentsToSrt([{ start: 3599.9996, end: 3601, text: 'x' }]);
+    expect(srt).toContain('01:00:00,000 --> 01:00:01,000');
+  });
+
   it('never lets a cue end before it started', () => {
     const srt = segmentsToSrt([{ start: 2, end: 1.9, text: 'x' }]);
     expect(srt).toContain('00:00:02,000 --> 00:00:02,500');

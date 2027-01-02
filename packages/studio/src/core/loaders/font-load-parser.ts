@@ -6,6 +6,17 @@ type Woff2Decompressor = {
 	onRuntimeInitialized: (value: unknown) => void;
 };
 
+/** Upstream helper that turns woff2 into ttf; executed in the page, so it must match this hash. */
+const WOFF2_BINDING_URL = "https://unpkg.com/wawoff2@2.0.1/build/decompress_binding.js";
+const WOFF2_BINDING_SHA256 = "112a89e7497a856698103e2ce530d2b6fc27668c0cd56f45bcbf7850d73b7c2b";
+const WOFF2_BINDING_TIMEOUT_MS = 15_000;
+
+/** Lowercase hex SHA-256 of a text payload, as the integrity check compares it. */
+export async function sha256Hex(text: string): Promise<string> {
+	const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(text));
+	return Array.from(new Uint8Array(digest), byte => byte.toString(16).padStart(2, "0")).join("");
+}
+
 /**
  * opentype.js 1.3.5 splits the naming table by platform (`names.windows.fontFamily`,
  * `names.macintosh.fontFamily`); the flat `names.fontFamily` its types describe isn't
@@ -90,9 +101,25 @@ export class FontLoadParser implements pixi.LoaderParser<FontFace | null> {
 			return;
 		}
 
-		const bindingsSource = "https://unpkg.com/wawoff2@2.0.1/build/decompress_binding.js";
-		const bindingsScript = `${await fetch(bindingsSource).then(res => res.text())}; return Module`;
+		const controller = new AbortController();
+		const timeoutId = setTimeout(() => controller.abort(), WOFF2_BINDING_TIMEOUT_MS);
+		let bindingsSource: string;
+		try {
+			const response = await fetch(WOFF2_BINDING_URL, { signal: controller.signal });
+			if (!response.ok) throw new Error(`Woff2 helper returned HTTP ${response.status}`);
+			bindingsSource = await response.text();
+		} catch (error) {
+			throw new Error(`Could not download the Woff2 helper: ${error instanceof Error ? error.message : String(error)}`);
+		} finally {
+			clearTimeout(timeoutId);
+		}
 
+		// The helper is run as code, so a tampered (or CDN-swapped) copy is refused before it executes.
+		if ((await sha256Hex(bindingsSource)) !== WOFF2_BINDING_SHA256) {
+			throw new Error("The Woff2 helper failed its integrity check; refusing to execute it.");
+		}
+
+		const bindingsScript = `${bindingsSource}; return Module`;
 		this.woff2Decompressor = new Function(bindingsScript)();
 		await new Promise(resolve => {
 			this.woff2Decompressor!.onRuntimeInitialized = resolve;

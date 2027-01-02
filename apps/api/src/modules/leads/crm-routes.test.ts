@@ -9,11 +9,13 @@ import {
 } from '@wings/shared';
 import { and, eq } from 'drizzle-orm';
 import type { FastifyInstance } from 'fastify';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { buildApp } from '../../app.js';
 import type { Database } from '../../db/client.js';
 import { leadEvents, leadStageHistory, leadTasks, leads } from '../../db/schema/index.js';
 import { loadEnv } from '../../env.js';
+import { loadHolidays } from '../../lib/holidays.js';
+import { freezeClockAtMinuteEnd, WORKING_MINUTE } from '../../test/clock.js';
 import { createTestDatabase, type TestDatabase } from '../../test/db.js';
 import { createEmployee, TEST_CPF_KEY, TEST_INDEX_KEY } from '../../test/factories.js';
 import type { LoadedLead } from './service.js';
@@ -42,6 +44,10 @@ beforeAll(async () => {
 afterAll(async () => {
   await app?.close();
   await harness?.drop();
+});
+
+afterEach(() => {
+  vi.useRealTimers();
 });
 
 type Role = 'admin_master' | 'gerente_comercial' | 'vendedor_expansao' | 'vendedor_formatacao';
@@ -241,7 +247,11 @@ describe('the rotation and the first-contact task', () => {
       },
     });
     expect(set.statusCode).toBe(200);
+    // In the past: the rotation orders sellers by the instant of their last lead, and the next two
+    // arrive on the real clock, after it.
+    const arrivedAt = freezeClockAtMinuteEnd(WORKING_MINUTE);
     const first = await arrive('5511911110001', 'Lead Um');
+    vi.useRealTimers();
     const second = await arrive('5511911110002', 'Lead Dois');
     const third = await arrive('5511911110003', 'Lead Três');
     const owners = [first, second, third].map((r) => r.lead.ownerEmployeeId);
@@ -256,9 +266,10 @@ describe('the rotation and the first-contact task', () => {
       auto: true,
       assigneeEmployeeId: first.lead.ownerEmployeeId,
     });
-    // One working hour (Mon–Fri 9h–18h São Paulo): the same instant the shared helper gives.
-    expect(tasks[0]!.dueAt).toEqual(addBusinessHours(tasks[0]!.createdAt, 1));
-    expect(tasks[0]!.dueAt.getTime()).toBeGreaterThan(tasks[0]!.createdAt.getTime());
+    // One working hour (Mon–Fri 9h–18h São Paulo) from the instant the code read: the same instant
+    // the shared helper gives. Not from created_at, the database's earlier stamp of the transaction.
+    expect(tasks[0]!.dueAt).toEqual(addBusinessHours(arrivedAt, 1, await loadHolidays(db)));
+    expect(tasks[0]!.dueAt.getTime()).toBeGreaterThan(arrivedAt.getTime());
 
     // Pause B: the next two go to A.
     await app.inject({
@@ -472,6 +483,83 @@ describe('PATCH /leads/:id — stage, outcome and owner', () => {
     });
     expect(seen.statusCode).toBe(200);
   });
+
+  it('refuses an owner outside the sales roles, and takes a sales one (056-A03)', async () => {
+    const outsider = await createEmployee(db, {
+      role: 'formatacao_ti',
+      sector: 'formatacao-ti',
+    });
+    const refused = await app.inject({
+      method: 'PATCH',
+      url: `/leads/${ownLead}`,
+      cookies: manager.cookies,
+      payload: { ownerEmployeeId: outsider.id },
+    });
+    expect(refused.statusCode).toBe(400);
+    expect(refused.json<{ message: string }>().message).toBe('Funcionário inexistente ou inativo.');
+    const untouched = await db.query.leads.findFirst({ where: eq(leads.id, ownLead) });
+    expect(untouched?.ownerEmployeeId).not.toBe(outsider.id);
+    // An active salesperson is accepted, as before.
+    const accepted = await app.inject({
+      method: 'PATCH',
+      url: `/leads/${ownLead}`,
+      cookies: manager.cookies,
+      payload: { ownerEmployeeId: sellerB.employeeId },
+    });
+    expect(accepted.statusCode).toBe(200);
+    expect(accepted.json<LoadedLead>().lead.ownerEmployeeId).toBe(sellerB.employeeId);
+  });
+
+  it('refuses a new deal owned by someone outside the sales roles (056-A03)', async () => {
+    const outsider = await createEmployee(db, { role: 'formatacao_ti', sector: 'formatacao-ti' });
+    const refused = await app.inject({
+      method: 'POST',
+      url: '/leads',
+      cookies: manager.cookies,
+      payload: { name: 'Para a TI', phone: '11 98888-0022', ownerEmployeeId: outsider.id },
+    });
+    expect(refused.statusCode).toBe(400);
+    expect(refused.json<{ message: string }>().message).toBe('Funcionário inexistente ou inativo.');
+    expect(
+      await db.query.leads.findFirst({ where: eq(leads.phone, '5511988880022') }),
+    ).toBeUndefined();
+    // An active salesperson is accepted, as before.
+    const accepted = await app.inject({
+      method: 'POST',
+      url: '/leads',
+      cookies: manager.cookies,
+      payload: {
+        name: 'Para o funil',
+        phone: '11 98888-0023',
+        ownerEmployeeId: sellerB.employeeId,
+      },
+    });
+    expect(accepted.statusCode).toBe(201);
+    expect(accepted.json<LoadedLead>().lead.ownerEmployeeId).toBe(sellerB.employeeId);
+  });
+
+  it('refuses "Eu" as owner when the caller is not a salesperson (056-A03)', async () => {
+    const admin = await sessionFor('admin_master');
+    const self = await app.inject({
+      method: 'POST',
+      url: '/leads',
+      cookies: admin.cookies,
+      payload: { name: 'Eu mesmo', phone: '11 98888-0024', ownerEmployeeId: 'me' },
+    });
+    expect(self.statusCode).toBe(400);
+    expect(
+      await db.query.leads.findFirst({ where: eq(leads.phone, '5511988880024') }),
+    ).toBeUndefined();
+    // A seller naming "Eu" still works: they are inside the funnel.
+    const sellerSelf = await app.inject({
+      method: 'POST',
+      url: '/leads',
+      cookies: sellerB.cookies,
+      payload: { name: 'Vendedora', phone: '11 98888-0025', ownerEmployeeId: 'me' },
+    });
+    expect(sellerSelf.statusCode).toBe(201);
+    expect(sellerSelf.json<LoadedLead>().lead.ownerEmployeeId).toBe(sellerB.employeeId);
+  });
 });
 
 describe('notes and tasks', () => {
@@ -573,5 +661,42 @@ describe('the kanban', () => {
       cookies: manager.cookies,
     });
     expect(lead.json<{ lead: Lead }>().lead.work.stage).toBe('Novo Contato');
+  });
+});
+
+describe('the CSV import owner (056-A02)', () => {
+  it('refuses an Admin importing to their own name, and keeps a seller’s own import on the seller', async () => {
+    const admin = await sessionFor('admin_master');
+    const imported = await app.inject({
+      method: 'POST',
+      url: '/leads/import',
+      cookies: admin.cookies,
+      payload: {
+        csv: 'Nome;Telefone\nDo Admin;21999990099',
+        mapping: { Nome: 'name', Telefone: 'phone' },
+        pipeline: 'expansao',
+        ownerEmployeeId: admin.employeeId,
+      },
+    });
+    expect(imported.statusCode).toBe(400);
+    expect(
+      await db.query.leads.findFirst({ where: eq(leads.phone, '5521999990099') }),
+    ).toBeUndefined();
+    // A seller's own import still lands on the seller.
+    const bySeller = await app.inject({
+      method: 'POST',
+      url: '/leads/import',
+      cookies: sellerB.cookies,
+      payload: {
+        csv: 'Nome;Telefone\nDa Vendedora;21999990098',
+        mapping: { Nome: 'name', Telefone: 'phone' },
+        pipeline: 'expansao',
+      },
+    });
+    expect(bySeller.statusCode).toBe(201);
+    expect(
+      (await db.query.leads.findFirst({ where: eq(leads.phone, '5521999990098') }))
+        ?.ownerEmployeeId,
+    ).toBe(sellerB.employeeId);
   });
 });

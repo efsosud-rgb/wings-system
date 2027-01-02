@@ -2,7 +2,9 @@ import { Player, PlayerType } from "@canvas/players/player";
 import { Edit } from "@core/edit-session";
 import { InternalEvent } from "@core/events/edit-events";
 import { parseFontFamily, resolveFontPath } from "@core/fonts/font-config";
+import { fontBytesCache, fetchFontBytes } from "@core/fonts/font-fetch";
 import { extractFontNames, isGoogleFontUrl } from "@core/fonts/font-utils";
+import { SimpleLRUCache } from "@core/export/export-utils";
 import { type Size, type Vector } from "@layouts/geometry";
 import { RichTextAssetSchema, type RichTextAsset, type ResolvedClip } from "@schemas";
 import { createTextEngine, type CanvasRichTextAsset } from "@shotstack/shotstack-canvas";
@@ -32,8 +34,8 @@ export class RichTextPlayer extends Player {
 		black: 900,
 		heavy: 900
 	};
-	private static readonly fontCapabilityCache = new Map<string, Promise<boolean>>();
-	private static readonly fontBytesCache = new Map<string, Promise<ArrayBuffer>>();
+	private static readonly fontCapabilityCache = new SimpleLRUCache<Promise<boolean>>(50);
+	private static readonly fontBytesCache = fontBytesCache;
 	private textEngine: TextEngine | null = null;
 	private renderer: ReturnType<TextEngine["createRenderer"]> | null = null;
 	private canvas: HTMLCanvasElement | null = null;
@@ -54,19 +56,16 @@ export class RichTextPlayer extends Player {
 	}
 
 	private static fetchFontBytes(url: string): Promise<ArrayBuffer> {
+		// Address rule, deadline, size cap and font signature all live in one helper,
+		// shared with the caption player (131-A03, 131-A04).
 		const cacheKey = RichTextPlayer.getFontSourceCacheKey(url);
 		const cached = RichTextPlayer.fontBytesCache.get(cacheKey);
 		if (cached) return cached;
 
-		const fetchPromise = fetch(url)
-			.then(res => {
-				if (!res.ok) throw new Error(`Failed to fetch font: ${res.status}`);
-				return res.arrayBuffer();
-			})
-			.catch(err => {
-				RichTextPlayer.fontBytesCache.delete(cacheKey);
-				throw err;
-			});
+		const fetchPromise = fetchFontBytes(url).catch(err => {
+			RichTextPlayer.fontBytesCache.delete(cacheKey);
+			throw err;
+		});
 		RichTextPlayer.fontBytesCache.set(cacheKey, fetchPromise);
 		return fetchPromise;
 	}

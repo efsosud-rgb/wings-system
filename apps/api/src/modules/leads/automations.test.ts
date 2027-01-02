@@ -16,6 +16,7 @@ import { loadEnv } from '../../env.js';
 import { createTestDatabase, type TestDatabase } from '../../test/db.js';
 import { createEmployee, TEST_CPF_KEY, TEST_INDEX_KEY } from '../../test/factories.js';
 import { processDueRuns, sendTemplateToLead } from './automations.js';
+import { recordContactOptOut } from './contact-block.js';
 import { entryStageOf } from './crm.js';
 import { testTransport } from './crm-mail.js';
 import { upsertLead } from './service.js';
@@ -269,6 +270,49 @@ describe('Regras de automação', () => {
     expect(cancelled.length).toBeGreaterThan(0);
   });
 
+  it('a "não me contate" by e-mail skips the rule\u2019s e-mail and the sequence\u2019s, nothing in the outbox', async () => {
+    const lead = await newLead('5511911110011', 'naoquer@example.test');
+    // Registered under another form of the same address: the key is normalised.
+    await recordContactOptOut(db, {
+      email: 'NaoQuer@Example.test',
+      channels: ['email'],
+      origin: 'crm',
+      reason: 'Pediu',
+      createdBy: manager.employeeId,
+    });
+    await app.inject({
+      method: 'PATCH',
+      url: `/leads/${lead.id}`,
+      cookies: manager.cookies,
+      payload: { ownerEmployeeId: seller.employeeId },
+    });
+    await app.inject({
+      method: 'PATCH',
+      url: `/leads/${lead.id}`,
+      cookies: manager.cookies,
+      payload: { stageId: stage['Proposta']!.id },
+    });
+    const afterTwoDays = new Date(Date.now() + 49 * 3_600_000);
+    await processDueRuns(db, { mail: testTransport, now: () => afterTwoDays });
+    const mails = await db
+      .select()
+      .from(crmAutomationRuns)
+      .where(and(eq(crmAutomationRuns.leadId, lead.id), eq(crmAutomationRuns.kind, 'send_email')));
+    // The rule's own e-mail and the sequence's step 48 h later.
+    expect(mails).toHaveLength(2);
+    for (const run of mails)
+      expect(run).toMatchObject({ status: 'skipped', result: { reason: 'contact_blocked' } });
+    expect(
+      await db.select().from(crmEmailOutbox).where(eq(crmEmailOutbox.leadId, lead.id)),
+    ).toHaveLength(0);
+    const blocked = await db
+      .select()
+      .from(leadEvents)
+      .where(and(eq(leadEvents.leadId, lead.id), eq(leadEvents.kind, 'lead.contact_blocked')));
+    expect(blocked).toHaveLength(2);
+    expect(blocked[0]!.detail).toMatchObject({ channel: 'email', path: 'automacao' });
+  });
+
   it('a removed rule that already ran is kept off, not deleted', async () => {
     const list = await app.inject({
       method: 'GET',
@@ -354,6 +398,41 @@ describe('Regras de automação', () => {
         .from(crmAutomationRuns)
         .where(eq(crmAutomationRuns.leadId, imported.lead.id)),
     ).toHaveLength(0);
+  });
+
+  it('a rule that changes the owner only hands the deal to a salesperson (056-A03)', async () => {
+    const created = await post('/crm/stages', { pipeline: 'expansao', name: 'Dono' });
+    expect(created.statusCode).toBe(201);
+    const target = created.json<{ stage: CrmStage }>().stage;
+    const outside = await createEmployee(db, { role: 'rh_dp', sector: 'diretoria' });
+    const rule = await post('/crm/automations/rules', {
+      pipeline: 'expansao',
+      stageId: target.id,
+      kind: 'change_owner',
+      config: { to: outside.id },
+    });
+    expect(rule.statusCode).toBe(201);
+
+    const lead = await newLead('5511911110012', null);
+    for (const payload of [{ ownerEmployeeId: seller.employeeId }, { stageId: target.id }]) {
+      const moved = await app.inject({
+        method: 'PATCH',
+        url: `/leads/${lead.id}`,
+        cookies: manager.cookies,
+        payload,
+      });
+      expect(moved.statusCode).toBe(200);
+    }
+    const [run] = await db
+      .select()
+      .from(crmAutomationRuns)
+      .where(
+        and(eq(crmAutomationRuns.leadId, lead.id), eq(crmAutomationRuns.kind, 'change_owner')),
+      );
+    expect(run).toMatchObject({ status: 'skipped', result: { reason: 'owner_inactive' } });
+    // The deal stays with the salesperson it had: nobody outside the funnel owns it.
+    const after = await db.query.leads.findFirst({ where: eq(leads.id, lead.id) });
+    expect(after?.ownerEmployeeId).toBe(seller.employeeId);
   });
 
   it('sends no e-mail to the lead of an Expansão deal with a brand (brand_hidden), nothing in the outbox', async () => {

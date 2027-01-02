@@ -24,10 +24,17 @@ import {
 import { and, asc, eq, or } from 'drizzle-orm';
 import { randomUUID } from 'node:crypto';
 import type { Database } from '../../db/client.js';
-import { employees, leads } from '../../db/schema/index.js';
-import { addNote, changeLead, ensureStage, type Executor } from './crm.js';
+import { crmStages, leads } from '../../db/schema/index.js';
+import { addNote, changeLead, ensureStage, sellersByEmail, type Executor } from './crm.js';
 import { brandsOnSale } from './deal.js';
-import { ForeignLeadError, upsertLead, type LeadListFilter, listLeads } from './service.js';
+import {
+  CompanyHiddenError,
+  ForeignLeadError,
+  NumberInAttendanceError,
+  upsertLead,
+  type LeadListFilter,
+  listLeads,
+} from './service.js';
 
 /**
  * The Funil's spreadsheet door (CRM núcleo). Import: the file is parsed, each
@@ -226,6 +233,10 @@ export interface ImportInput {
    * to nobody's) is skipped: nothing of that lead is read, changed or shown.
    */
   canAssign: boolean;
+  /** A seller's own scope: a company named in the file must be one they already see (059-A01). */
+  companyVisibleTo?: string;
+  /** Whether the caller may add stages to a funnel (`crm.manage`); when not, a file's stage must exist. */
+  canManageStages: boolean;
 }
 
 export async function runImport(db: Database, input: ImportInput): Promise<CsvImportReport> {
@@ -250,11 +261,8 @@ export async function runImport(db: Database, input: ImportInput): Promise<CsvIm
   const defaultBrand = input.brandClientId
     ? brands.find((brand) => brand.clientId === input.brandClientId)
     : undefined;
-  const sellers = await db
-    .select({ id: employees.id, email: employees.email })
-    .from(employees)
-    .where(eq(employees.status, 'active'));
-  const sellerByEmail = new Map(sellers.map((seller) => [seller.email.toLowerCase(), seller.id]));
+  // The "Dono" column names only who may own a deal: an active employee with a sales role.
+  const sellerByEmail = await sellersByEmail(db);
   const stageCache = new Map<string, { id: string; name: string; position: number }>();
 
   for (const row of rows) {
@@ -299,7 +307,7 @@ export async function runImport(db: Database, input: ImportInput): Promise<CsvIm
         report.skipped++;
         report.errors.push({
           line: row.line,
-          message: 'Dono não encontrado entre os funcionários ativos.',
+          message: 'Dono não é vendedor ativo.',
         });
         continue;
       }
@@ -335,13 +343,20 @@ export async function runImport(db: Database, input: ImportInput): Promise<CsvIm
           detail: { batchId, line: row.line },
         },
         mergeOnlyIfOwnedBy: input.canAssign ? undefined : input.actorEmployeeId,
+        // The spreadsheet's "Empresa" column is a name by hand too (059-A01).
+        companyVisibleTo: input.companyVisibleTo,
       });
     } catch (error) {
-      if (!(error instanceof ForeignLeadError)) throw error;
+      if (!(error instanceof ForeignLeadError || error instanceof CompanyHiddenError)) throw error;
       report.skipped++;
       report.errors.push({
         line: row.line,
-        message: 'Já existe uma negociação com este telefone ou e-mail.',
+        message:
+          error instanceof CompanyHiddenError
+            ? 'Empresa não encontrada.'
+            : error instanceof NumberInAttendanceError
+              ? 'Esta pessoa já está em atendimento (Sofia ou equipe) e ainda não tem negociação.'
+              : 'Já existe uma negociação com este telefone ou e-mail.',
       });
       continue;
     }
@@ -352,15 +367,30 @@ export async function runImport(db: Database, input: ImportInput): Promise<CsvIm
       const key = `${pipeline}|${values.stage.toLowerCase()}`;
       let stage = stageCache.get(key);
       if (!stage) {
-        stage = await ensureStage(db, { pipeline, name: values.stage });
-        stageCache.set(key, stage);
+        // Adding a stage to everyone's funnel is crm.manage's, not the import's (audit A5).
+        stage = input.canManageStages
+          ? await ensureStage(db, { pipeline, name: values.stage })
+          : await db.query.crmStages.findFirst({
+              where: and(
+                eq(crmStages.pipeline, pipeline),
+                eq(crmStages.name, values.stage.trim().slice(0, 60)),
+                eq(crmStages.active, true),
+              ),
+            });
+        if (stage) stageCache.set(key, stage);
       }
-      await changeLead(db, {
-        leadId: result.lead.id,
-        stageId: stage.id,
-        source: 'import',
-        actorEmployeeId: input.actorEmployeeId,
-      });
+      if (!stage) {
+        report.errors.push({
+          line: row.line,
+          message: `Etapa "${values.stage}" não existe neste funil: a negociação ficou na etapa de entrada.`,
+        });
+      } else
+        await changeLead(db, {
+          leadId: result.lead.id,
+          stageId: stage.id,
+          source: 'import',
+          actorEmployeeId: input.actorEmployeeId,
+        });
     }
     if (values.note) {
       await addNote(db, {

@@ -1,3 +1,5 @@
+import { RESERVED_OBJECT_KEYS } from "@core/shared/prototype-keys";
+
 import { convertThemeColors, convertThemeColorsGeneric } from "./theme-utils";
 import { TimelineTheme, TimelineThemeOptions, DeepPartial, TimelineThemeInput } from "./theme.types";
 
@@ -149,6 +151,10 @@ export class TimelineThemeResolver {
 		const result = { ...target };
 
 		for (const key in source) {
+			// Same block as the shared deepMerge: a theme comes from JSON, and a
+			// `__proto__`/`constructor`/`prototype` key would change the object's
+			// prototype instead of setting a colour (148-A05).
+			if (RESERVED_OBJECT_KEYS.has(key)) continue;
 			if (Object.prototype.hasOwnProperty.call(source, key)) {
 				const sourceValue = source[key];
 				const targetValue = result[key];

@@ -2,7 +2,7 @@ import type { Lead, LeadEvent } from '@wings/shared';
 import { cleanup, fireEvent, render, screen, within } from '@testing-library/react';
 import { afterEach, describe, expect, it } from 'vitest';
 import type { LoadedLead } from '../../api/leads.js';
-import { entriesOf, EVENT_LABELS, meetingBody, Timeline } from './DealTabs.js';
+import { entriesOf, EVENT_LABELS, meetingBody, siteFormBody, Timeline } from './DealTabs.js';
 import { formatDateTime } from './format.js';
 
 /**
@@ -251,5 +251,100 @@ describe('the history entries of a meeting', () => {
     expect(within(list).getByText(`Para ${formatDateTime(START)}`)).toBeTruthy();
     expect(within(list).getByText('Reunião cancelada')).toBeTruthy();
     expect(within(list).queryByText('Resumo gerado pela IA')).toBeNull();
+  });
+});
+
+describe('entriesOf — the site form filled again', () => {
+  const submitted = {
+    answers: { 'O que você procura?': 'Consultoria para o meu negócio' },
+    companyName: 'Padaria Dois',
+    instagram: 'padaria.dois',
+    website: 'https://padaria-dois.example.com',
+    utm: { source: 'instagram', medium: null, campaign: 'segunda', content: null, term: null },
+  };
+
+  it('titles the arrival matched to an existing lead as a return, with what the form said', () => {
+    const again = event({
+      id: 'e9',
+      kind: 'lead.received.site_form',
+      detail: { matched: 'existing', submitted },
+    });
+    const [entry] = entriesOf(loaded([again]));
+    expect(entry).toMatchObject({
+      tone: 'event',
+      title: 'Preencheu o formulário do site de novo',
+      body: 'O que você procura?: Consultoria para o meu negócio · Empresa: Padaria Dois · Instagram: padaria.dois · Site: https://padaria-dois.example.com · UTM: source=instagram campaign=segunda',
+    });
+  });
+
+  it('keeps the first arrival as "Chegou pelo formulário do site" and has no body without the answers', () => {
+    const first = event({ id: 'e8', kind: 'lead.received.site_form', detail: { matched: 'new' } });
+    expect(entriesOf(loaded([first]))[0]).toMatchObject({
+      title: EVENT_LABELS['lead.received.site_form'],
+      body: null,
+    });
+    expect(
+      siteFormBody(event({ id: 'e7', kind: 'lead.received.site_form', detail: { submitted: {} } })),
+    ).toBe(null);
+  });
+});
+
+describe('Timeline — an e-mail sent from the deal', () => {
+  it('shows the subject, who sent it and the attachments’ names and sizes', () => {
+    render(
+      <Timeline
+        data={loaded([
+          event({
+            id: 'm1',
+            kind: 'lead.email_sent',
+            detail: {
+              subject: 'Proposta da Wings',
+              by: 'Daniele Teste',
+              attachments: [{ name: 'proposta.pdf', byteSize: 2048 }],
+            },
+          }),
+        ])}
+      />,
+    );
+    const list = screen.getByRole('list');
+    expect(within(list).getByText('E-mail ao lead')).toBeTruthy();
+    expect(within(list).getByText(/Daniele Teste/)).toBeTruthy();
+    const body = list.querySelector('.crm-tl-body')!.textContent!;
+    expect(body).toContain('Proposta da Wings');
+    expect(body).toMatch(/Anexos: proposta\.pdf \(2([,.]0)? KB\)/);
+  });
+
+  it('shows a lead’s reply with who wrote it, its text and its files', () => {
+    render(
+      <Timeline
+        data={loaded([
+          event({
+            id: 'm3',
+            kind: 'lead.email_received',
+            detail: {
+              subject: 'Re: Proposta',
+              from: 'Paula',
+              text: 'Gostei, vamos conversar.',
+              attachments: [
+                { name: 'contrato.pdf', byteSize: 2048, refused: null },
+                { name: 'setup.exe', byteSize: 10, refused: 'file_type' },
+              ],
+            },
+          }),
+        ])}
+      />,
+    );
+    const list = screen.getByRole('list');
+    expect(within(list).getByText('E-mail recebido do lead')).toBeTruthy();
+    const body = list.querySelector('.crm-tl-body')!.textContent!;
+    expect(body).toContain('De: Paula');
+    expect(body).toContain('Re: Proposta');
+    expect(body).toContain('Gostei, vamos conversar.');
+    expect(body).toMatch(/contrato\.pdf \(2([,.]0)? KB\), setup\.exe \([^)]+\) — não guardado/);
+  });
+
+  it('adds nothing to an older e-mail event that carried neither', () => {
+    render(<Timeline data={loaded([event({ id: 'm2', kind: 'lead.email_sent' })])} />);
+    expect(screen.getByRole('list').querySelector('.crm-tl-body')).toBeNull();
   });
 });

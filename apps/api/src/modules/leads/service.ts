@@ -40,7 +40,20 @@ import {
   type LeadSourceRuleKind,
   type ScoreCriterion,
 } from '@wings/shared';
-import { and, asc, desc, eq, gte, isNotNull, isNull, lt, notInArray, or, sql } from 'drizzle-orm';
+import {
+  and,
+  asc,
+  desc,
+  eq,
+  gte,
+  inArray,
+  isNotNull,
+  isNull,
+  lt,
+  notInArray,
+  or,
+  sql,
+} from 'drizzle-orm';
 import type { Database } from '../../db/client.js';
 import {
   adAds,
@@ -51,6 +64,7 @@ import {
   employees,
   jobs,
   leadEnrichmentLedger,
+  crmEmailInbound,
   leadEvents,
   leadSourceRules,
   leadTrackingLinks,
@@ -62,7 +76,9 @@ import { activitiesOf } from './activities.js';
 import { announceNewLead } from './crm-alerts.js';
 import {
   attachLeadContact,
+  companyVisibleTo,
   contactOnForeignDeal,
+  numberInAttendance,
   contactsOfLead,
   findOrCreateCompany,
 } from './contacts.js';
@@ -71,6 +87,7 @@ import { instagramCheckOf } from './instagram-check.js';
 import { franchiseLpHosts } from './landing-base.js';
 import { markSuspectsAround } from './suspect.js';
 import { enqueueTriage } from './triage-queue.js';
+import { registerLeadReturn, type LeadReturnOutcome } from './lead-return.js';
 import { TRIAGE_SOURCES, leadTriageEnabled, scheduleLeadTriage } from './triage-schedule.js';
 import {
   announceStageEntered,
@@ -284,6 +301,12 @@ export interface IncomingLead {
    * lead, or one nobody owns, throws `ForeignLeadError` and nothing is written or shown.
    */
   mergeOnlyIfOwnedBy?: string;
+  /**
+   * A seller (own scope) naming a company by hand: only one they already see is tied to the
+   * deal; a name in another team's deals answers `company_not_found` (059-A01). Undefined for a
+   * caller who sees every company, and for the doors where the person did not choose it.
+   */
+  companyVisibleTo?: string;
   /** An import (RD CRM) does not queue the paid research for every lead it brings. */
   skipResearch?: boolean;
   /**
@@ -381,6 +404,13 @@ export interface UpsertResult {
    * transaction): the door then leaves the arrival notice to the triage.
    */
   triageQueued?: boolean;
+  /**
+   * A lead that already existed, older than `SITE_FORM_RETURN_MIN_AGE_MS`, came back through the
+   * site form; `returnOutcome` says what its seller was given (`registerLeadReturn`, in the same
+   * transaction as the answer).
+   */
+  returned?: boolean;
+  returnOutcome?: LeadReturnOutcome;
 }
 
 /**
@@ -527,6 +557,56 @@ export class ForeignLeadError extends Error {
   }
 }
 
+/**
+ * A seller's deal naming a company of another team's deals (see `IncomingLead.companyVisibleTo`):
+ * the transaction is undone, so the found row keeps its gaps, and the answer is the same as an
+ * unknown name (059-A01).
+ */
+export class CompanyHiddenError extends Error {
+  constructor() {
+    super('company_hidden');
+  }
+}
+
+/**
+ * A lead younger than this whose person fills the site form again sent the same form twice (a
+ * double click, a retry on a slow network), not a person coming back: the answer stays on the
+ * timeline, nobody is told and no return task is made (review of PR #13, 21/10/2026).
+ */
+export const SITE_FORM_RETURN_MIN_AGE_MS = 10 * 60 * 1000;
+
+/**
+ * RD Marketing logs each site form submission as a conversion of its own, 44 s to a few minutes
+ * later. An RD arrival on a lead with a site form arrival this recent is that echo, and the site
+ * form's own switch (`SITE_FORM_RESEARCH_ENABLED`) already decided whether to pay for the research:
+ * the echo queues none. Later than this it is the person converting again, researched as before
+ * when the lead never was.
+ */
+export const RD_ECHO_WINDOW_MS = 60 * 60 * 1000;
+
+/** Whether the lead had a site form arrival within `RD_ECHO_WINDOW_MS`. */
+async function recentSiteFormArrival(tx: Executor, leadId: string): Promise<boolean> {
+  const event = await tx.query.leadEvents.findFirst({
+    where: and(
+      eq(leadEvents.leadId, leadId),
+      eq(leadEvents.kind, 'lead.received.site_form'),
+      gte(leadEvents.at, new Date(Date.now() - RD_ECHO_WINDOW_MS)),
+    ),
+    columns: { id: true },
+  });
+  return event !== undefined;
+}
+
+/** The phone is in a conversation Sofia or the team is attending, with no deal yet (WA-03). */
+export class NumberInAttendanceError extends ForeignLeadError {}
+
+/** The refusal of a seller's deal (or contact) on a number in attendance (WA-03). */
+export const NUMBER_IN_ATTENDANCE_REPLY = {
+  error: 'number_in_attendance',
+  message:
+    'Esta pessoa já está em atendimento (com a Sofia ou com a equipe) e ainda não tem negociação. Peça à Diretoria para passar a conversa a você.',
+} as const;
+
 export async function upsertLead(db: Database, given: IncomingLead): Promise<UpsertResult> {
   const incoming = withFormFields(given);
   const result = await upsertLeadTx(db, incoming);
@@ -565,6 +645,26 @@ async function upsertLeadTx(db: Database, incoming: IncomingLead): Promise<Upser
   return db.transaction(async (tx) => {
     const phone = normalizeBrazilianPhone(incoming.phone);
     const email = normalizeEmail(incoming.email);
+
+    // A seller naming a company (059-A01): only one they already see is tied to the deal. A name
+    // that exists in another team's deals answers as an unknown one, and throwing undoes the
+    // found row's gap fill, so that team's record is left exactly as it was.
+    const companyFor = async () => {
+      if (!incoming.company?.name) return null;
+      const found = await findOrCreateCompany(
+        tx,
+        incoming.company,
+        incoming.event.actorEmployeeId ?? null,
+      );
+      if (
+        found &&
+        incoming.companyVisibleTo !== undefined &&
+        !found.created &&
+        !(await companyVisibleTo(tx, found.company.id, incoming.companyVisibleTo))
+      )
+        throw new CompanyHiddenError();
+      return found;
+    };
 
     // Two arrivals of the same person at once (webhook + import) must not both
     // create: each key is locked for the transaction, always in the same order.
@@ -611,6 +711,15 @@ async function upsertLeadTx(db: Database, incoming: IncomingLead): Promise<Upser
       (await contactOnForeignDeal(tx, { phone, email }, incoming.mergeOnlyIfOwnedBy))
     )
       throw new ForeignLeadError();
+    // Nor a number someone is attending with no deal yet: the screen's "busy", decided here (WA-03).
+    // A deal found by e-mail with no phone would take it as a gap, and the conversation with it.
+    if (
+      incoming.mergeOnlyIfOwnedBy !== undefined &&
+      !existing?.phone &&
+      phone &&
+      (await numberInAttendance(tx, phone))
+    )
+      throw new NumberInAttendanceError();
 
     // The person is known, but their lead is closed or nobody works it: the
     // arrival opens a deal of its own (same contact, the two tied on the
@@ -629,11 +738,7 @@ async function upsertLeadTx(db: Database, incoming: IncomingLead): Promise<Upser
     if (existing) {
       const patch = fillGaps(existing, incoming);
       if (!existing.companyId && incoming.company?.name) {
-        const company = await findOrCreateCompany(
-          tx,
-          incoming.company,
-          incoming.event.actorEmployeeId ?? null,
-        );
+        const company = await companyFor();
         if (company) patch.companyId = company.company.id;
       }
       const [updated] = await tx
@@ -653,8 +758,22 @@ async function upsertLeadTx(db: Database, incoming: IncomingLead): Promise<Upser
           filled: Object.keys(patch),
         },
       });
+      // The person of a lead that already exists filled the site form again: their seller gets a
+      // return task and the notice, at most one of each per lead a day (`registerLeadReturn`). Only
+      // this door, by Eric's decision of 21/10/2026, and not for the same form sent twice in a row.
+      // The answer is on the timeline above whatever the limit decides.
+      const returned =
+        incoming.source === 'site_form' &&
+        Date.now() - lead.createdAt.getTime() >= SITE_FORM_RETURN_MIN_AGE_MS;
+      const returnOutcome = returned
+        ? await registerLeadReturn(tx, lead, { phone, email })
+        : undefined;
+      // RD's echo of a site form submission queues no research (`RD_ECHO_WINDOW_MS`): decided here,
+      // on the lead this transaction found, never from a read before it.
+      const echo = incoming.source === 'rd_station' && (await recentSiteFormArrival(tx, lead.id));
       const needsResearch =
         !incoming.skipResearch &&
+        !echo &&
         (lead.enrichmentState === 'none' || lead.enrichmentState === 'failed');
       const researched = needsResearch ? await enqueueResearch(tx, lead.id, null) : null;
       return {
@@ -662,6 +781,8 @@ async function upsertLeadTx(db: Database, incoming: IncomingLead): Promise<Upser
         created: false,
         researchQueued: researched !== null,
         filled: Object.keys(patch),
+        returned,
+        returnOutcome,
       };
     }
 
@@ -678,9 +799,7 @@ async function upsertLeadTx(db: Database, incoming: IncomingLead): Promise<Upser
       distribute && pipeline && !incoming.ownerEmployeeId
         ? await nextInRotation(tx, pipeline)
         : null;
-    const company = incoming.company?.name
-      ? await findOrCreateCompany(tx, incoming.company, incoming.event.actorEmployeeId ?? null)
-      : null;
+    const company = await companyFor();
     const [created] = await tx
       .insert(leads)
       .values({
@@ -949,6 +1068,7 @@ export function toLead(
       source: row.consentSource,
       text: row.consentText,
     },
+    googlePlaceId: row.googlePlaceId,
     research: {
       state: row.enrichmentState as Lead['research']['state'],
       summary: row.enrichmentSummary,
@@ -1091,6 +1211,21 @@ export async function loadLead(db: Database, id: string): Promise<LoadedLead | n
       : Promise.resolve(undefined),
     adNamesOf(db, row),
   ]);
+  // A lead's e-mail shows its text in the history too; the text itself stays only in its own table.
+  const inboundIds = events
+    .filter((event) => event.kind === 'lead.email_received')
+    .map((event) => (event.detail as { inboundId?: unknown } | null)?.inboundId)
+    .filter((value): value is string => typeof value === 'string');
+  const inboundText = new Map(
+    inboundIds.length
+      ? (
+          await db
+            .select({ id: crmEmailInbound.id, body: crmEmailInbound.body })
+            .from(crmEmailInbound)
+            .where(and(eq(crmEmailInbound.leadId, row.id), inArray(crmEmailInbound.id, inboundIds)))
+        ).map((r) => [r.id, r.body] as const)
+      : [],
+  );
   return {
     lead: toLead(row, {
       adNames,
@@ -1101,12 +1236,17 @@ export async function loadLead(db: Database, id: string): Promise<LoadedLead | n
       company: company ?? null,
       contacts,
     }),
-    events: events.map((event) => ({
-      id: event.id,
-      at: event.at.toISOString(),
-      kind: event.kind,
-      detail: (event.detail ?? {}) as Record<string, unknown>,
-    })),
+    events: events.map((event) => {
+      const detail = (event.detail ?? {}) as Record<string, unknown>;
+      const text =
+        typeof detail.inboundId === 'string' ? inboundText.get(detail.inboundId) : undefined;
+      return {
+        id: event.id,
+        at: event.at.toISOString(),
+        kind: event.kind,
+        detail: text === undefined ? detail : { ...detail, text },
+      };
+    }),
     notes,
     tasks,
     history,

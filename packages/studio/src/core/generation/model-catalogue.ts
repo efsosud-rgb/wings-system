@@ -1,3 +1,4 @@
+import { checkUrlAllowed } from "@core/shared/url-policy";
 import type { operations } from "@shotstack/schemas";
 
 export type GenerationModelCatalogueResponse = operations["getModels"]["responses"][200]["content"]["application/json"];
@@ -40,11 +41,8 @@ export const isGenerationOptionValueValid = (option: GenerationOptionDefinition,
 		if (typeof value !== "string" || value.length === 0) return false;
 		if (option.values && !option.values.includes(value)) return false;
 		if (option.format !== "uri") return true;
-		try {
-			return Boolean(new URL(value));
-		} catch {
-			return false;
-		}
+		// Same address rule as every other external value: https only, no intranet.
+		return checkUrlAllowed(value, "asset").allowed;
 	}
 	if (option.type === "boolean") return typeof value === "boolean";
 	if (!Number.isInteger(value)) return false;

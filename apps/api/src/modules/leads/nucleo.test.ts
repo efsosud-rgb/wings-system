@@ -23,6 +23,7 @@ import { createEmployee, makeCnpj, TEST_CPF_KEY, TEST_INDEX_KEY } from '../../te
 import { parseMoneyCents, suggestMapping } from './csv.js';
 import type { LoadedLead } from './service.js';
 import { upsertLead } from './service.js';
+import { ensureStage } from './crm.js';
 
 let harness: TestDatabase;
 let db: Database;
@@ -564,6 +565,8 @@ describe('CSV import and export', () => {
   });
 
   it('imports: creates, joins the existing, skips the bad rows and reports by line; the seller owns theirs', async () => {
+    // The funnel's stages are crm.manage's (audit A5): a manager made "Reunião" before the import.
+    await ensureStage(db, { pipeline: 'expansao', name: 'Reunião' });
     const before = await db.$count(leads);
     const run = await app.inject({
       method: 'POST',
@@ -614,6 +617,47 @@ describe('CSV import and export', () => {
     });
     expect(again.json<CsvImportReport>().created).toBe(0);
     expect(await db.$count(leads)).toBe(before + 2);
+  });
+
+  it('the "Dono" column takes only an active salesperson, never someone from another area (056-A02)', async () => {
+    const finance = await createEmployee(db, {
+      role: 'formatacao_financeiro',
+      sector: 'formatacao-financeiro',
+    });
+    const phone = '21999990077';
+    const run = await app.inject({
+      method: 'POST',
+      url: '/leads/import',
+      cookies: admin.cookies,
+      payload: {
+        csv: `Nome;Telefone;Dono\nFora da Área;${phone};${finance.email}`,
+        mapping: { Nome: 'name', Telefone: 'phone', Dono: 'owner' },
+        pipeline: 'expansao',
+      },
+    });
+    expect(run.statusCode).toBe(201);
+    const report = run.json<CsvImportReport>();
+    expect(report.created).toBe(0);
+    expect(report.errors[0]?.message).toBe('Dono não é vendedor ativo.');
+    expect(
+      await db.query.leads.findFirst({ where: eq(leads.phone, `55${phone}`) }),
+    ).toBeUndefined();
+
+    // An active salesperson named in the column is accepted.
+    const ok = await app.inject({
+      method: 'POST',
+      url: '/leads/import',
+      cookies: admin.cookies,
+      payload: {
+        csv: `Nome;Telefone;Dono\nDo Funil;21999990078;${seller.email}`,
+        mapping: { Nome: 'name', Telefone: 'phone', Dono: 'owner' },
+        pipeline: 'expansao',
+      },
+    });
+    expect(ok.statusCode).toBe(201);
+    expect(ok.json<CsvImportReport>().created).toBe(1);
+    const made = await db.query.leads.findFirst({ where: eq(leads.phone, '5521999990078') });
+    expect(made?.ownerEmployeeId).toBe(seller.employeeId);
   });
 
   it('exports the filtered list in the caller’s scope, as a BOM + ; CSV', async () => {

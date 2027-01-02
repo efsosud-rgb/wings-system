@@ -3,7 +3,7 @@ import { and, asc, eq, isNull, or, sql } from 'drizzle-orm';
 import type { Database } from '../../db/client.js';
 import { clients, crmCompanies, leadEvents, leads } from '../../db/schema/index.js';
 import { createClientRecord } from '../clients/create.js';
-import { findOrCreateCompany } from './contacts.js';
+import { companyVisibleTo, findOrCreateCompany } from './contacts.js';
 import type { Executor } from './crm.js';
 
 /**
@@ -87,6 +87,8 @@ export interface DealChange {
   companyName?: string;
   name?: string;
   actorEmployeeId: string | null;
+  /** A seller's own-scope employee id (undefined for a wider scope): a name in another team's deals is refused. */
+  ownOwnerEmployeeId?: string;
 }
 
 export type DealChangeResult =
@@ -158,6 +160,15 @@ export async function changeDeal(db: Database, change: DealChange): Promise<Deal
         { name: change.companyName },
         change.actorEmployeeId,
       );
+      // By name too, a seller only names a company they already see: one in another team's deals
+      // answers `company_not_found`, the same as the id path, and leaves that row untouched.
+      if (
+        found &&
+        change.ownOwnerEmployeeId !== undefined &&
+        !found.created &&
+        !(await companyVisibleTo(tx, found.company.id, change.ownOwnerEmployeeId))
+      )
+        return { ok: false, reason: 'company_not_found' };
       companyId = found?.company.id ?? null;
     } else if (change.companyId !== undefined) {
       if (change.companyId !== null) {

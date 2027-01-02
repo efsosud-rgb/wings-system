@@ -37,8 +37,10 @@ export type DenyReason =
   | 'self_role_change'
   | 'admin_master_record'
   | 'diretoria_level'
+  | 'diretoria_account'
   | 'last_admin_master'
-  | 'sector_manager_powers';
+  | 'sector_manager_powers'
+  | 'role_permissions_exceed';
 
 /**
  * Hard denials, evaluated before any grant.
@@ -118,6 +120,15 @@ export function roleAssignmentDenial(
   return null;
 }
 
+/** True when `role` holds a permission `actor` lacks, or holds it wider than they do. */
+function grantsBeyond(actor: Actor, role: RoleKey): boolean {
+  return Object.entries(ROLE_PERMISSIONS[role]).some(([permission, scope]) => {
+    if (!scope) return false;
+    const held = grantedScope(actor, permission as PermissionKey);
+    return !held || SCOPE_RANK[held] < SCOPE_RANK[scope];
+  });
+}
+
 /** The employee whose access level is being set. Omit id and role on creation. */
 export interface RoleChangeTarget {
   employeeId?: string;
@@ -182,7 +193,11 @@ export function roleChangeDenial(
   if (assignment) return assignment;
   const outranksActor =
     target.currentRole !== undefined && ROLES[target.currentRole].rank >= ROLES[actor.role].rank;
-  return outranksActor ? 'role_rank_too_high' : null;
+  if (outranksActor) return 'role_rank_too_high';
+  // A lower rank can still hold powers the actor lacks: creating that account and taking its
+  // invite, or setting a subordinate to it and taking their login, would hand them over
+  // (security audit 2026-10-27, A2).
+  return grantsBeyond(actor, nextRole) ? 'role_permissions_exceed' : null;
 }
 
 /** An existing employee whose login e-mail would change. */
@@ -247,17 +262,34 @@ function managerPowersDenial(actor: Actor, sector: SectorSlug): DenyReason | nul
  * Switching someone off, or back on, needs `employees.deactivate` over their
  * sector: editing the record is not enough. Active ↔ on leave is an ordinary
  * edit.
+ *
+ * Audit rule A11 (decided by Eric, 2026-10-29): only an Admin Master switches a
+ * Diretoria account off or back on. RH/DP and Diretoria itself are refused, the
+ * same bar as changing that account's login e-mail.
  */
 export function statusChangeDenial(
   actor: Actor,
-  target: { sector: SectorSlug },
+  target: { sector: SectorSlug; currentRole?: RoleKey },
   current: EmployeeStatus,
   next: EmployeeStatus,
 ): DenyReason | null {
   if (current === next) return null;
   if (current !== 'inactive' && next !== 'inactive') return null;
   const decision = can(actor, 'employees.deactivate', { sector: target.sector });
-  return decision.allowed ? null : decision.reason;
+  if (!decision.allowed) return decision.reason;
+  // Without employees.assign_roles, nobody switches off, or back on, someone above them
+  // (security audit 2026-10-27, A3). Colleagues of the same level stay theirs to manage.
+  const wide = can(actor, 'employees.assign_roles', { sector: target.sector }).allowed;
+  if (target.currentRole && actor.role !== 'admin_master' && !wide) {
+    if (PROTECTED_ROLES.includes(target.currentRole)) return 'protected_role';
+    if (ROLES[target.currentRole].rank > ROLES[actor.role].rank) return 'role_rank_too_high';
+  }
+  // Audit rule A11: holders of employees.assign_roles (RH/DP) pass the checks above, but a
+  // Diretoria account is still an Admin Master's alone to switch off or on.
+  if (target.currentRole === 'diretoria' && actor.role !== 'admin_master') {
+    return 'diretoria_account';
+  }
+  return null;
 }
 
 /** What the access-level select should offer, and why it is locked if it is. */

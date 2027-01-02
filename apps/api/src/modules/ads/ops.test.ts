@@ -1,6 +1,6 @@
 import { randomBytes } from 'node:crypto';
 import { eq } from 'drizzle-orm';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import type { Database } from '../../db/client.js';
 import {
   adAccounts,
@@ -43,6 +43,16 @@ const PERIOD = `${new Intl.DateTimeFormat('en-CA', {
 
 let harness: TestDatabase;
 let db: Database;
+
+// Today and this month are read once, at load, and the code reads its own clock: stopped at that
+// instant, a midnight or a month turning during the run cannot set the two apart.
+beforeAll(() => {
+  vi.useFakeTimers({ toFake: ['Date'], now: PERIOD_NOW });
+});
+
+afterAll(() => {
+  vi.useRealTimers();
+});
 
 beforeAll(async () => {
   harness = await createTestDatabase();
@@ -209,7 +219,10 @@ describe('the first write, end to end', () => {
       where: eq(adCampaigns.externalId, w.campaignExternalId),
     });
     expect(mirrored?.status).toBe('PAUSED');
-    expect((await getPeriodState(db, w.accountId, PERIOD))?.committedCents).toBe(committedBefore);
+    // A pause frees its space only once it ran: asked and approved, the
+    // campaign still counted; paused, it counts nothing.
+    expect(committedBefore).toBeGreaterThan(0);
+    expect((await getPeriodState(db, w.accountId, PERIOD))?.committedCents).toBe(0);
 
     // A second press does nothing.
     const again = await executeApprovedChange(db, w.client, requested.value.changeRequestId, {

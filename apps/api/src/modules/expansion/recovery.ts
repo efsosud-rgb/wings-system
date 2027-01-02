@@ -229,7 +229,7 @@ export const expansionRecoveryRoutes: FastifyPluginAsync = async (app) => {
         });
         const summary = summarize(result);
         const finishedAt = new Date();
-        // Audit before "done": once the screen sees done, the trail already says so.
+        // The trail first: a reader that finds "done" must find the run closed there too.
         await writeAudit(db, {
           actorEmployeeId: request.session.actor.employeeId,
           action: input.dryRun ? 'expansion.recovery_dry_run_done' : 'expansion.recovery_done',

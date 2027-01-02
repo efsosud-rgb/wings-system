@@ -52,7 +52,23 @@ campos preenchidos, e uma em `audit_log` (`lead.received` ou `lead.merged`).
 
 Um lead novo, ou um cujo estado de pesquisa é `none` ou `failed`, ganha um
 job `enrich_lead`. Um lead já pesquisado não é pesquisado de novo por chegar
-de novo.
+de novo. Exceção: o webhook do RD Station não enfileira a pesquisa num lead
+que teve uma chegada pelo formulário do site na última hora
+(`RD_ECHO_WINDOW_MS`, decidido dentro da transação do `upsertLead`): é o eco
+que o RD faz de cada envio do formulário minutos depois, e a chave desse
+formulário é que decide se paga (`SITE_FORM_RESEARCH_ENABLED`). Outra
+conversão no RD, mais tarde, pesquisa como sempre.
+
+Pelo **formulário do site**, um lead que já existe há mais de 10 minutos
+(`SITE_FORM_RETURN_MIN_AGE_MS`) ainda ganha a tarefa de retorno para o dono e
+o aviso no sino, **no máximo 1 aviso e 1 tarefa por lead a cada 24 h** (Eric,
+29/10/2026), e a resposta nova fica na linha do tempo (`detail.submitted`)
+sempre, dentro ou fora das 24 h; o mesmo formulário enviado duas vezes seguidas
+só fica na linha do tempo, e lead suspeito de robô
+([suspeitos.md](suspeitos.md)) ou que pediu "não me contate" em todos os canais
+não ganha tarefa:
+[../crm/aviso-lead-novo.md](../crm/aviso-lead-novo.md), "Lead que preenche o
+formulário de novo". Dono, funil e etapa não mudam.
 
 ### Conversão sem regra
 
@@ -65,7 +81,12 @@ Uma exceção: o eco do RD Station CRM. Cada vez que o CRM muda um negócio, o R
 uma conversão no contato ("Negociação atualizada no RD Station CRM", "RD Station CRM"). Isso não é
 página nenhuma: de uma pessoa que a Wings ainda não tem (nem por id do RD, telefone ou e-mail) o
 webhook responde 200, não cria lead e conta em `ignoredEcho` (`RD_CRM_ECHO_IDENTIFIERS` em
-`webhooks.ts`). De uma pessoa que já existe, o eco continua se juntando ao lead dela.
+`webhooks.ts`). De uma pessoa que já existe, o eco continua se juntando ao lead dela e aparece na linha do
+tempo (`crmEcho` no evento), mas **não é uma página em que a pessoa converteu** (03/11/2026): não enfileira a
+pesquisa paga (cada mudança de negócio no CRM gera um eco, e um lead importado do RD CRM nunca foi pesquisado),
+não grava o nome do eco como `landing_page` nem `conversion_identifier` do lead e não liga negócio do intake
+(sem identificador, a chave do registro casaria com qualquer negócio do contato). Teste:
+`apps/api/src/modules/leads/rd-webhook-echo.test.ts`.
 
 ## Data de entrada (`leads.entered_at`)
 
@@ -91,7 +112,7 @@ copia `created_at` para os leads existentes e marca os do RD CRM como `rd_deal_c
 Meta e do RD Marketing que já existem são preenchidos pelo script `entrada-leads.sh`
 (simulação primeiro; na produção, só com PRODUCAO digitado).
 
-## Regras de origem (Administração → Clientes → "Origens de leads")
+## Regras de origem (Formatação → Clientes → "Origens de leads")
 
 `lead_source_rules`, mantida por quem tem `clients.manage`. Três tipos:
 
@@ -105,7 +126,7 @@ O padrão é normalizado ao salvar (minúsculas, sem `https://`, sem `www.`,
 sem `/` final); entre várias regras que batem, vence a mais longa
 (`matchSourceRule`, `packages/shared`).
 
-## Links rastreáveis (Administração → Clientes → "Links e expansão")
+## Links rastreáveis (Formatação → Clientes → "Links e expansão")
 
 Um link por cliente e canal (Instagram, site, Linktree, LinkedIn, TikTok):
 `https://wa.me/<WINGS_WHATSAPP_NUMBER>?text=<código>`. O código tem 6
@@ -212,7 +233,7 @@ Worker:
 | `ZAPI_INSTANCE_ID`, `ZAPI_INSTANCE_TOKEN`, `ZAPI_CLIENT_TOKEN` | a mesma instância da API, para o perfil |
 | `BRAVE_SEARCH_API_KEY`         | busca web; sem ela o passo é pulado e o resumo diz "não realizada" |
 | `ENRICH_SEARCH_USD_PER_QUERY`  | custo por consulta (padrão 0,005)                                |
-| `ENRICH_DAILY_USD`             | teto do dia para todos (padrão 2)                                |
+| `ENRICH_DAILY_USD`             | teto do dia para todos (padrão 2); a busca paga do Instagram da Prospecção (API) também entra nele, no mesmo ledger (`web_search`, sem lead): mesmo valor na API e no worker |
 | `BRASILAPI_BASE_URL`           | opcional, padrão `https://brasilapi.com.br`                      |
 
 ## O que o Eric precisa fazer

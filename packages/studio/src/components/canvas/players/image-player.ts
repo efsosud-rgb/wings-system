@@ -1,4 +1,5 @@
 import type { Edit } from "@core/edit-session";
+import { cropFrameFor } from "@core/shared/image-crop";
 import { toLoadUrl } from "@core/shared/utils";
 import { type Size } from "@layouts/geometry";
 import { type ResolvedClip, type ImageAsset } from "@schemas";
@@ -146,20 +147,12 @@ export class ImagePlayer extends Player {
 			return texture;
 		}
 
-		const originalWidth = texture.width;
-		const originalHeight = texture.height;
+		// A project whose crop sides do not fit inside the image keeps the whole
+		// frame instead of handing a negative size to the texture (130-A06).
+		const frame = cropFrameFor(imageAsset.crop, texture.width, texture.height);
+		if (!frame) return texture;
 
-		const left = Math.floor((imageAsset.crop?.left ?? 0) * originalWidth);
-		const right = Math.floor((imageAsset.crop?.right ?? 0) * originalWidth);
-		const top = Math.floor((imageAsset.crop?.top ?? 0) * originalHeight);
-		const bottom = Math.floor((imageAsset.crop?.bottom ?? 0) * originalHeight);
-
-		const x = left;
-		const y = top;
-		const width = originalWidth - left - right;
-		const height = originalHeight - top - bottom;
-
-		const crop = new pixi.Rectangle(x, y, width, height);
+		const crop = new pixi.Rectangle(frame.x, frame.y, frame.width, frame.height);
 		return new pixi.Texture({ source: texture.source, frame: crop });
 	}
 }

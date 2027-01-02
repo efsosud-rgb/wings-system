@@ -112,6 +112,9 @@ export const driveFiles = pgTable(
     updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
   },
   (table) => [
+    // One row per object: two rows sharing bytes would let purging one take
+    // the other's file away, or show the wrong bytes under a kept row.
+    uniqueIndex('drive_files_storage_key_uq').on(table.storageKey),
     index('drive_files_folder_idx').on(table.folderId),
     index('drive_files_client_idx').on(table.clientId),
     index('drive_files_trashed_idx').on(table.trashedAt),
@@ -163,5 +166,8 @@ export const driveUploads = pgTable(
     completedAt: timestamp('completed_at', { withTimezone: true }),
     createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
   },
-  (table) => [index('drive_uploads_expires_idx').on(table.expiresAt)],
+  (table) => [
+    uniqueIndex('drive_uploads_storage_key_uq').on(table.storageKey),
+    index('drive_uploads_expires_idx').on(table.expiresAt),
+  ],
 );
