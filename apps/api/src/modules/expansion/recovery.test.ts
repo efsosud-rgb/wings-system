@@ -1,6 +1,7 @@
 import { randomBytes } from 'node:crypto';
 import { SESSION_COOKIE } from '@wings/shared';
 import type { FastifyInstance } from 'fastify';
+import pg from 'pg';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { buildApp } from '../../app.js';
 import type { Database } from '../../db/client.js';
@@ -262,6 +263,42 @@ describe('landing recovery', () => {
       expect(state.json()).toMatchObject({ state: 'interrupted', mode: 'dry' });
     } finally {
       await fresh.close();
+    }
+  });
+
+  it('reads "done" only after the closing audit row is already in the trail', async () => {
+    // The closing row lands half a second late, so the order is observed, not raced.
+    const slow = new pg.Client({ connectionString: harness.url });
+    await slow.connect();
+    await slow.query(
+      `create function slow_recovery_done_audit() returns trigger language plpgsql as $$
+       begin
+         if new.action like 'expansion.recovery%_done' then perform pg_sleep(0.5); end if;
+         return new;
+       end $$`,
+    );
+    await slow.query(
+      'create trigger slow_recovery_done_audit before insert on audit_log for each row execute function slow_recovery_done_audit()',
+    );
+    try {
+      const cookies = await adminCookies();
+      await app.inject({
+        method: 'POST',
+        url: '/expansion/landing-recovery',
+        cookies,
+        payload: { dryRun: true },
+      });
+      const state = await settled(cookies);
+      expect(state).toMatchObject({ state: 'done', mode: 'dry' });
+      const last = await db.query.auditLog.findFirst({
+        where: (table, { eq }) => eq(table.entityId, state.planId),
+        orderBy: (table, { desc }) => [desc(table.at)],
+      });
+      expect(last?.action).toBe('expansion.recovery_dry_run_done');
+    } finally {
+      await slow.query('drop trigger if exists slow_recovery_done_audit on audit_log');
+      await slow.query('drop function if exists slow_recovery_done_audit');
+      await slow.end();
     }
   });
 });
