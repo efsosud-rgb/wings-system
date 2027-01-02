@@ -43,7 +43,7 @@ Marcas usadas: **decisão do Eric** = falta uma escolha dele, e o texto traz a r
 4. **App da Meta.** O código conhece dois apps: "Wings Traffic Agent" (anúncios e formulário, `META_APP_SECRET`, `api/env.ts:519`; `docs/leads/meta-lead-ads.md:51-58`) e "Wings CRM Vendas" (WhatsApp, `WHATSAPP_APP_ID`/`WHATSAPP_APP_SECRET`, `api/env.ts:530,543-544`). Não existe `META_APP_ID`. A recomendação é usar o **Wings CRM Vendas** para o Instagram (empresa verificada segundo `docs/handoff/opus-crm-2026-09-30.md:34-35`, já tem usuário do sistema e o produto de login para empresas) e manter o app que mexe em verba separado do que conversa com pessoas. Detalhe e alternativa no anexo 7. **Decisão do Eric.**
 5. **Modo de login: unificado** (Instagram API with Unified Login, token de usuário do sistema, `graph.facebook.com`), com a rota de envio `POST /{ig-user-id}/messages`. Motivo e alternativa (login pela Página) no anexo 7, §10.3. **Decisão do Eric.** O código é o mesmo nos dois modos; muda o token e a lista de permissões.
 6. **Versão da Graph:** `v23.0`, a mesma de `api/modules/ads/platform/meta-client.ts:332` e `api/modules/whatsapp/graph.ts:11`.
-7. **Os 12 exemplos do plano** são as 10 frases da coluna "Sinal típico" da lista de serviços mais as 2 frases de interesse e necessidade da tabela de intenção ("quanto custa formatar?" e "crescemos e a gestão não acompanha"). O plano não os lista em outro lugar; registrei esta leitura no anexo 2.
+7. **Os 12 exemplos do plano** são as 10 frases da coluna "Sinal típico" da lista de serviços que o plano trazia mais as 2 frases de interesse e necessidade da tabela de intenção ("quanto custa formatar?" e "crescemos e a gestão não acompanha"). O plano não os lista em outro lugar; registrei esta leitura no anexo 2. A lista de serviços do plano **não está no repositório**, então os slugs dos exemplos são provisórios (anexo 1, §2.6).
 
 ### 1.3 O que fica fora da Fase 1
 
@@ -75,10 +75,10 @@ Marcas usadas: **decisão do Eric** = falta uma escolha dele, e o texto traz a r
 
 | # | Decisão | Recomendação |
 |---|---|---|
-| E1 | Quais serviços a Wings vende hoje (`vendido` na lista, anexo 1 §2.6) | Confirmar a lista de 11 linhas; serviço não vendido não vira lead |
+| E1 | Quais serviços a Wings vende hoje (`vendido` na lista, anexo 1 §2.6) | **—**: não há lista escrita no repositório; o Eric informa slug, nome, funil e sinais. Até lá `services` fica vazio e tudo vai à revisão humana. Serviço não vendido não vira lead |
 | E2 | Palavras-chave | `FRANQUIA` para quem quer franquear e outra palavra (sugestão: `UNIDADE`) para quem quer comprar uma franquia |
 | E3 | Texto da resposta automática | Aprovar o rascunho do anexo jurídico §3.1 (depois do advogado) |
-| E4 | Quem responde o Direct no piloto | Uma pessoa fixa (`routing.instagramDonoPadrao`), com prazo de 1 hora útil |
+| E4 | Quem responde o Direct no piloto | As vendedoras de Formatação, a Diretoria e o Admin Master — por papel (`routing.instagramRespostaPor`), com prazo de 1 hora útil. **Decidido pelo Eric em 29/10** |
 | E5 | App da Meta e modo de login | App "Wings CRM Vendas", login unificado (anexo 7) |
 | E6 | Limite de respostas automáticas por pessoa | Uma a cada 7 dias, mesmo que ela comente em vários posts (não é regra da Meta; é cuidado nosso) |
 | E7 | O que conta como "lead qualificado" no painel | Oportunidade aprovada na fila, ou lead que saiu da etapa de entrada para uma etapa aberta (anexo 5) |
@@ -124,7 +124,7 @@ Disparo: evento `comments` do webhook (anexo 3, §5.5), já gravado em `ig_webho
    2. montar o texto: `settings.messages.textos[keyword.mensagem]`, trocando só `{link_diagnostico}` (com `?utm_source=instagram&utm_medium=comenta_e_recebe&utm_campaign=<palavra>&utm_content=op_<id da oportunidade>`) e `{link_politica}`. O texto nunca passa por IA. Grava `message_sha256`;
    3. `POST /{ig-user-id}/messages` com `{"recipient": {"comment_id": "<id>"}, "message": {"text": "<texto>"}}`, uma chamada;
    4. resultado: com `message_id` → `sent`, `sent_at`, `ig_people.last_auto_reply_at`; erro de limite certo (anexo 3, §5.6) → `rate_limited` e nova tentativa com espera; outro erro 4xx → `failed`, sem nova tentativa; tempo esgotado, 5xx ou resposta sem `message_id` → `unknown`, **nunca reenviado** (pode ter chegado; mesma regra de `whatsapp/graph.ts:67,81,257`). Código 10 ou 200 → `failed` e a fonte vira "aguardando a Meta".
-8. **Oportunidade** (estado `nova`): evidência `instagram_comment` (ou `instagram_ad_comment` se houver `ad_id`), base legal `legitimate_interest`, `retention_until = occurred_at + retention.oportunidadeSemLeadDias`. Classificação `palavra_chave`: categoria = serviço da palavra, intenção `interesse_declarado`, confiança = `thresholds.confiancaPalavraChave` (60, abaixo do mínimo de 70, então a revisão humana é obrigatória e `needs_review_reason = 'confianca_baixa'`). `respond_by = occurred_at + 7 dias`. Dono: `routing.instagramDonoPadrao`, senão `nextInRotation` do funil da categoria, senão nenhum (só quem tem escopo `all` vê).
+8. **Oportunidade** (estado `nova`): evidência `instagram_comment` (ou `instagram_ad_comment` se houver `ad_id`), base legal `legitimate_interest`, `retention_until = occurred_at + retention.oportunidadeSemLeadDias`. Classificação `palavra_chave`: categoria = serviço da palavra, intenção `interesse_declarado`, confiança = `thresholds.confiancaPalavraChave` (60, abaixo do mínimo de 70, então a revisão humana é obrigatória e `needs_review_reason = 'confianca_baixa'`). `respond_by = occurred_at + 7 dias`. Dono: `nextInRotation` do funil da categoria (`formatacao` para consultoria e Formatação, `expansao` para investidor); sem funil, nenhum dono e só quem tem escopo `all` vê.
 9. **Não vira lead aqui.** Só vira lead quando a pessoa responde no Direct (§3.2, passo 5) ou preenche o diagnóstico (§3.9).
 
 **Menções** (`mentions`: alguém marcou @wings.companybr num post ou comentário dela): o texto passa pelo passo 5 (classificador); se abrir oportunidade, ela é `instagram_mention`, sempre `em_revisao` e **sem resposta automática** (a regra de resposta privada vale para comentários na mídia da Wings). Volume esperado baixo (plano).
@@ -185,10 +185,10 @@ Toda mudança grava `audit_log` (`api/lib/audit.ts:22`, sem dado pessoal: ids e 
 |---|---|
 | `investidor_franquia` (quer comprar uma franquia) | `expansao` |
 | `formatacao_franquias`, `expansao_rede` (quer franquear) | `formatacao` |
-| demais serviços vendidos | `consultoria` |
+| serviço de **consultoria** (crescer sem franquear) | `formatacao` — **decisão do Eric em 29/10** |
 | `nao_identificada` ou serviço sem funil | não vira lead sozinha: fila de revisão; quem aprova escolhe o funil |
 
-O funil vem de `settings.services[].funil`, então mudar o destino de um serviço é configuração. Parâmetros do `upsertLead` (`api/modules/leads/service.ts:225-316`):
+O funil vem de `settings.services[].funil`, então mudar o destino de um serviço é configuração — mas o valor do funil `consultoria` é recusado na configuração: consultoria entra em `formatacao`. O funil `consultoria` do CRM não tem ninguém no rodízio (`docs/crm/automacoes.md:260`), e a Sofia já manda consultoria para Formatação (`api/modules/sofia/engine.ts:113`); é a mesma equipe que responde o Direct no piloto. Parâmetros do `upsertLead` (`api/modules/leads/service.ts:225-316`):
 
 | Campo | Instagram | Radar |
 |---|---|---|

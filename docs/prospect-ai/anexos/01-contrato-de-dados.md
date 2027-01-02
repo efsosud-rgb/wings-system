@@ -130,34 +130,26 @@ Os esquemas Zod ficam em `shared/prospect-ai.ts`. Padrões (todos editáveis em 
 
 | Parte | Conteúdo | Padrão e limites |
 |---|---|---|
-| `services` | lista de `{ slug, nome, funil: 'expansao' \| 'formatacao' \| 'consultoria' \| null, vendido: boolean, revisaoObrigatoria: boolean, sinais: string[] }` | as 11 linhas do plano (tabela abaixo); até 30 serviços; slug `^[a-z0-9_]{3,40}$`, único; `sinais` até 5 frases de até 120 caracteres; `nao_identificada` é fixo e não pode ser removido |
-| `keywords` | lista de `{ palavra, servico, mensagem, ativa }` | `FRANQUIA` → `formatacao_franquias`, mensagem `padrao`. Até 20. `palavra` é uma palavra só (`^[A-Za-zÀ-ú0-9]{2,30}$`), única sem acento e sem caixa |
+| `services` | lista de `{ slug, nome, funil: 'expansao' \| 'formatacao' \| null, vendido: boolean, revisaoObrigatoria: boolean, sinais: string[] }` | **—** (não há lista escrita; ver abaixo); até 30 serviços; slug `^[a-z0-9_]{3,40}$`, único; `sinais` até 5 frases de até 120 caracteres; `nao_identificada` é fixo e não pode ser removido. Lista vazia é válida: só `nao_identificada` e todo texto vai à revisão humana |
+| `keywords` | lista de `{ palavra, servico, mensagem, ativa }` | `FRANQUIA` → `formatacao_franquias`, mensagem `padrao` — **só quando esse serviço existir em `services`**; com a lista vazia, `keywords` também começa vazio. Até 20. `palavra` é uma palavra só (`^[A-Za-zÀ-ú0-9]{2,30}$`), única sem acento e sem caixa |
 | `messages` | `{ textos: Record<id, string>, linkDiagnostico: url, linkPolitica: url }` | `textos.padrao` = rascunho do [anexo jurídico §3.1](juridico.md#3-avisos-de-privacidade-textos-propostos--a-validar). Cada texto: 20 a 1.000 caracteres e **tem de conter `{link_politica}`** (refine do Zod). Placeholders aceitos: `{link_diagnostico}`, `{link_politica}`. Nada mais é interpolado |
 | `weights` | `{ clareza, intencao, encaixe, perfil, atualidade, fonte }` | 25, 20, 20, 20, 10, 5. Inteiros 0–100 cuja **soma é 100** (refine) |
 | `thresholds` | `{ confiancaMinima, confiancaPalavraChave }` | 70 e 60 (0–100). Abaixo de `confiancaMinima`, revisão humana obrigatória |
 | `limits` | `{ respostasPrivadasPorHora, diasEntreRespostasMesmaPessoa, radarChamadasPorHora, radarRegistrosPorVendedorDia, radarJanelaDias, radarAtualizarHoras, alertaSemEventoHoras }` | 600 (1–750), 7 (0–30), 20 (1–200), 20 (1–100), 14 (1–60), 24 (6–168), 48 (6–168) |
 | `deadlines` | `{ respostaPrivadaDias, janelaDirectHoras, primeiraRespostaHorasUteis }` | 7 (1–7), 24 (1–24), 1 (1–24). Os dois primeiros não passam do limite da Meta |
 | `retention` | `{ webhookDias, webhookFalhaDias, oportunidadeSemLeadDias, respostasPrivadasDias, radarPostsDias, cacheDias, ligacoesMeses }` | 30 (7–90), 90 (30–180), 90 (30–365), 180 (30–365), 30 (7–90), 30 (7–90), 24 (6–60). Todos "a validar com o advogado" na tela |
-| `routing` | `{ instagramDonoPadrao: uuid \| null }` | nulo = rodízio do funil (`nextInRotation`, `api/modules/leads/crm.ts:827`). **Decisão do Eric** (pessoa fixa no piloto) |
+| `routing` | `{ instagramRespostaPor: RoleKey[] }` | `['vendedor_formatacao', 'diretoria', 'admin_master']`. São os papéis que respondem o Direct no piloto (`RoleKey` de `shared/rbac/roles.ts`); cada um precisa de `prospect_ai.review`, e a lista não pode ficar vazia. O dono da oportunidade sai do rodízio do funil da categoria (`nextInRotation('formatacao')` para consultoria e Formatação, `nextInRotation('expansao')` para investidor; `api/modules/leads/crm.ts:939`); a liderança vê a fila inteira pelo escopo `all`. Não existe papel "CEO": quem ocupa o cargo usa `diretoria` ou `admin_master` (`docs/drive.md:197`). **Decisão do Eric** |
 | `sources` | `{ instagram: { pausada }, instagram_radar: { pausada } }` | `false`. Pausar na tela não substitui a chave de ambiente (5.3): as duas precisam permitir |
 
-**Lista de serviços padrão** (do plano; **decisão do Eric**: confirmar quais a Wings vende hoje, `vendido`):
+**Lista de serviços padrão — "—".** Não há lista escrita dos serviços que a Wings vende hoje no repositório. O que existe escrito, e **não** é um catálogo de serviços:
 
-| slug | nome | funil | revisão obrigatória |
-|---|---|---|---|
-| `formatacao_franquias` | Formatação de franquias | formatacao | não |
-| `expansao_rede` | Expansão da própria rede | formatacao | não |
-| `estruturacao_gestao` | Estruturação e profissionalização da gestão | consultoria | não |
-| `organizacao_operacional` | Organização administrativa e operacional | consultoria | não |
-| `sucessao_gestao` | Sucessão e transição de gestão | consultoria | **sim** |
-| `reestruturacao` | Reestruturação organizacional | consultoria | **sim** |
-| `planejamento_estrategico` | Planejamento estratégico | consultoria | não |
-| `consultoria_mentoria_coaching` | Consultoria, mentoria e coaching | consultoria | não |
-| `desenvolvimento_liderancas` | Desenvolvimento de lideranças | consultoria | não |
-| `investidor_franquia` | Investidor que quer comprar uma franquia | expansao | não |
-| `nao_identificada` | Necessidade não identificada | null (fila de revisão) | **sim** |
+- as três frentes do site, em `apps/landing/fale-com-a-wings/index.html:353-395` ("Como a Wings ajuda"): **Consultoria de Negócios**, **Formatação de Franquia** e **Expansão e Governança** — texto de marketing, sem slug, funil ou sinal;
+- as três respostas de "O que você procura?" do formulário do site (`apps/api/src/db/seed.ts:217-230`, `FALE_COM_A_WINGS`): transformar o negócio em franquia (`formatacao`), expandir a rede (`expansao`), consultoria (no Prospect AI, funil `formatacao`), mais "ainda não sei";
+- os três interesses que a Sofia reconhece (`docs/whatsapp/regras-negocio.md:33-36`): franquear o próprio negócio, abrir uma franquia de marca, crescer sem franquear (Formatação e Consultoria usam o mesmo `flow-formatacao.json`).
 
-Divergência registrada: no plano, "Expansão da própria rede" vai para o funil Formatação, e é isso que o padrão faz. O funil `expansao` do código (`shared/leads.ts:56`) é o de quem quer **abrir** uma unidade, por isso recebe o investidor.
+A lista de 11 linhas que esta especificação trazia veio do plano "Wings Prospect AI — plano de construção", que não está no repositório; ela foi copiada para `packages/shared/src/prospect-ai.ts:114-146` (`PROSPECT_SERVICES`, 31/10/2026) a partir desta especificação, então não é fonte independente. **Não se inventa slug, nome, funil nem sinal:** até o Eric confirmar (E1), `services` fica vazio e o classificador só tem `nao_identificada` — todo texto vai à revisão humana e nenhum serviço vira lead sozinho.
+
+**Regra que vale com a lista vazia ou cheia:** serviço de **consultoria** vai para o funil **`formatacao`** (equipe de Formatação). O funil `consultoria` do CRM não recebe lead do Prospect AI: ele está vazio no rodízio (`docs/crm/automacoes.md:260`) e a Sofia já mapeia consultoria → Formatação (`apps/api/src/modules/sofia/engine.ts:113`). A documentação da Sofia ainda diz "funil e etapa de entrada a definir" (`docs/whatsapp/regras-negocio.md:43`); a regra desta especificação vale a partir daqui. O funil `expansao` do código (`shared/leads.ts:58`) é o de quem quer **abrir** uma unidade, por isso recebe o investidor.
 
 ## 2.7 Classificador: `prospect_classifier_cache` e `prospect_classifier_runs` (C3)
 

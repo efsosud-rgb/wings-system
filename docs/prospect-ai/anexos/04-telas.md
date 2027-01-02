@@ -62,7 +62,7 @@ Oportunidade sem `respond_by` (radar) vem depois das que têm prazo, ordenada po
 
 | Botão | Quem vê | O que faz | Rota |
 |---|---|---|---|
-| Aprovar | `prospect_ai.review` + `leads.write` | Abre o `Modal` "Aprovar oportunidade": mostra o funil que a categoria indica e, se a categoria for "Necessidade não identificada" ou sem funil, exige escolher Expansão, Formatação ou Consultoria. Confirmar → cria ou junta o lead | `POST /prospect-ai/opportunities/:id/decision` `{ action: 'approve', pipeline? }` |
+| Aprovar | `prospect_ai.review` + `leads.write` | Abre o `Modal` "Aprovar oportunidade": mostra o funil que a categoria indica e, se a categoria for "Necessidade não identificada" ou sem funil, exige escolher Expansão ou Formatação. Consultoria não aparece: serviço de consultoria entra em Formatação. Confirmar → cria ou junta o lead | `POST /prospect-ai/opportunities/:id/decision` `{ action: 'approve', pipeline? }` |
 | Revisar | idem, em `nova` | Passa para "Em revisão" | `... /decision` `{ action: 'review' }` |
 | Corrigir | `prospect_ai.review` | `Modal` com categoria, secundárias (até 3) e intenção. Nas duas primeiras semanas do piloto o modal pede também "A classificação anterior estava: Certa / Errada" e, se errada, "O que estava errado: Categoria / Intenção" | `POST /prospect-ai/opportunities/:id/classification` |
 | Rejeitar | `prospect_ai.review` | `ConfirmDialog` com motivo obrigatório (3 a 300 caracteres). Sem motivo, o botão "Rejeitar" fica desabilitado com a dica "Escreva o motivo" | `... /decision` `{ action: 'reject', reason }` |
@@ -104,14 +104,14 @@ Oportunidade sem `respond_by` (radar) vem depois das que têm prazo, ordenada po
 
 | Seção | Campos | Validação na tela | Notas na tela |
 |---|---|---|---|
-| Serviços | tabela: nome, funil (Expansão / Formatação / Consultoria / Só revisão), "A Wings vende hoje" (sim/não), "Sempre revisar" (sim/não), sinais (até 5 frases) | slug gerado do nome e travado depois de salvo; "Necessidade não identificada" não pode ser removida | "Serviço que a Wings não vende não vira lead." |
+| Serviços | tabela: nome, funil (Expansão / Formatação / Só revisão), "A Wings vende hoje" (sim/não), "Sempre revisar" (sim/não), sinais (até 5 frases) | slug gerado do nome e travado depois de salvo; "Necessidade não identificada" não pode ser removida; a tabela abre vazia, com o aviso "Não há lista escrita dos serviços. Preencha com o Eric antes do piloto." | "Serviço que a Wings não vende não vira lead." "Serviço de consultoria usa o funil Formatação." |
 | Palavras-chave | lista: palavra, serviço, mensagem, ativa | uma palavra só, sem espaço; repetida → "Esta palavra já existe" | "A palavra precisa aparecer inteira no comentário. 'franquiado' não conta como FRANQUIA." |
 | Mensagens | texto de cada mensagem, link do diagnóstico, link da política de privacidade | 20 a 1.000 caracteres; **tem de conter `{link_politica}`** ("A mensagem precisa ter o link da política de privacidade."); contador de caracteres | Aviso fixo em `Alert`: "Texto aprovado pelo Eric. Toda mudança fica na auditoria." Prévia ao lado com os links já trocados, exatamente como a pessoa vai receber |
 | Pesos da nota | seis campos inteiros | soma ao vivo: "Soma: 100" em verde; diferente de 100 → "A soma precisa dar 100 (está em 95)" e "Salvar" desabilitado | "Prioridade e confiança são medidas separadas." |
 | Limites | respostas por hora, dias entre respostas à mesma pessoa, chamadas do radar por hora, registros do radar por vendedor por dia, janela e atualização do radar, alerta "fonte sem evento" | faixas do anexo 1 §2.6; acima do teto da Meta → "A Meta permite no máximo 750 por hora" | — |
 | Prazos | dias da resposta privada, horas da janela do Direct, horas úteis para a primeira resposta | até 7 dias e até 24 h: "Limite da Meta" | — |
 | Retenção | os sete prazos do anexo 1 §2.6 | faixas do Zod | Selo "A validar com o advogado" ao lado do título |
-| Dono do Instagram | `Select` de vendedores ativos com `prospect_ai.review`, ou "Rodízio do funil" | — | "No piloto, uma pessoa fixa responde o Direct." |
+| Quem responde o Direct | múltipla escolha dos **papéis** com `prospect_ai.review`: Vendedores de Formatação, Diretoria, Admin Master (`routing.instagramRespostaPor`) | a lista não pode ficar vazia; papel sem `prospect_ai.review` não aparece | "No piloto, as vendedoras de Formatação, a Diretoria e o Admin Master respondem o Direct. O dono de cada oportunidade sai do rodízio do funil da categoria." |
 
 **Salvar:** sucesso → "Ajustes salvos." (`Alert` verde que some em 5 s); erro 400 → mensagem ao lado do campo pelo `path` que a API devolve (formato de `invalid()`, `api/modules/prospecting/routes.ts:99-104`); 403 → "Só o gerente comercial altera estes ajustes."
 
@@ -206,7 +206,7 @@ Erro de leitura: `LoadFailure` com "— Não foi possível ler a origem deste le
 
 **Arquivo:** `web/pages/crm/ProspectDashboardPage.tsx`. Hooks `useProspectDashboard(filtros)` → `GET /prospect-ai/dashboard`; `useProspectDashboardRefresh()` → `POST /prospect-ai/dashboard/refresh` (botão só com `prospect_ai.configure`). Definições e cálculo no [anexo 5](05-painel-por-fonte.md).
 
-**Filtros:** Período (Últimos 7 dias, Últimos 30 dias, Este mês, Mês passado, Personalizado), Fonte, Funil (Expansão, Formatação, Consultoria), Vendedor (só escopo `all`; com escopo `own` o filtro não aparece e a API força o próprio vendedor). Filtros na URL.
+**Filtros:** Período (Últimos 7 dias, Últimos 30 dias, Este mês, Mês passado, Personalizado), Fonte, Funil (Expansão, Formatação; consultoria entra em Formatação), Vendedor (só escopo `all`; com escopo `own` o filtro não aparece e a API força o próprio vendedor). Filtros na URL.
 
 **Blocos:**
 
@@ -229,7 +229,7 @@ Erro de leitura: `LoadFailure` com "— Não foi possível ler a origem deste le
 
 **"Pediu para não ser contatado":** ao salvar, `ConfirmDialog`: "Registrar que esta empresa não quer contato? O telefone e todos os canais ficam bloqueados para toda a equipe." Confirmar grava a ligação e, pela função da trava única, o "não me contate".
 
-**Histórico:** abaixo do botão, as últimas 5 ligações ("Hoje 10:12 · Não atendeu · Daniele"). Vazio: "Nenhuma ligação registrada."
+**Histórico:** abaixo do botão, as últimas 5 ligações ("Hoje 10:12 · Não atendeu · {quem ligou}"). Vazio: "Nenhuma ligação registrada."
 
 ---
 
@@ -237,7 +237,7 @@ Erro de leitura: `LoadFailure` com "— Não foi possível ler a origem deste le
 
 | Quando | Quem | O que faz | Tela |
 |---|---|---|---|
-| Começo do dia, 15 min | Vendedor e pessoa do Direct | Abre a Fila na aba "Novas", ordenada pelo prazo; responde primeiro quem está perto de perder a janela de 24 h do Direct (selo vermelho); marca "Respondi" | §6.1 |
+| Começo do dia, 15 min | Vendedores de Formatação, Diretoria e Admin Master (quem responde o Direct) | Abre a Fila na aba "Novas", ordenada pelo prazo; responde primeiro quem está perto de perder a janela de 24 h do Direct (selo vermelho); marca "Respondi" | §6.1 |
 | Durante o dia | Vendedor | Prospecção Google: reserva até 40 empresas, liga e registra cada ligação | Prospecção atual + §6.7 |
 | Durante o dia | Vendedor | Radar: abre os posts mais comentados, lê no Instagram, registra só empresas | §6.4 |
 | Fim do dia | Vendedor | Aba "Em revisão": revisa confiança baixa; registra "não me contate" pedidos no dia | §6.1 |

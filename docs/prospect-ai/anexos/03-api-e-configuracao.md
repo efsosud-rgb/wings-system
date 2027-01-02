@@ -29,6 +29,8 @@ Declaradas em `PERMISSIONS` (`shared/rbac/permissions.ts:11-77`), no formato `re
 | `vendedor_expansao` | own (recebe investidores) | — | own |
 | demais | — | — | — |
 
+`vendedor_formatacao` é quem recebe os leads de consultoria (funil `formatacao`) e quem responde o Direct no piloto, junto com `diretoria` e `admin_master` (`routing.instagramRespostaPor`). `vendedor_expansao` continua recebendo só o investidor.
+
 Também mudam no mesmo PR (C1): `docs/niveis-de-acesso.md` (tabela :40 e parágrafo :61-67), `route-access.test.ts` (sonda nova em `PROBES` :133, por exemplo `'prospect-ai': '/prospect-ai/settings'`, e a lista `LEVELS` :155), e o item de navegação de cada tela em `shared/navigation.ts` com a permissão (molde :151-158).
 
 ## 5.2 Rotas
@@ -42,7 +44,7 @@ Padrão de cada rota (`AGENTS.md`, "Where logic lives"): o handler faz `safePars
 | `GET /prospect-ai/settings` | `prospect_ai.review` | — | `{ settings, updatedAt, updatedBy }` (`updatedBy` = nome, como `GET /sofia/settings`, `api/modules/sofia/routes.ts:291`) | — |
 | `PUT /prospect-ai/settings/:part` | `prospect_ai.configure` (all) | a parte (`services`, `keywords`, `messages`, `weights`, `thresholds`, `limits`, `deadlines`, `retention`, `routing`, `sources`) | as configurações recarregadas | 400 `invalid` com `path`; 400 `unknown_part`. Audit `prospect_ai.settings_changed`, metadados `{ part, changedKeys }` (sem textos) |
 
-Regras extras do `PUT`: `keywords[].servico` tem de existir em `services`; remover um serviço com oportunidade aberta responde 409 `service_in_use`; `routing.instagramDonoPadrao` precisa ser funcionário ativo com `prospect_ai.review`.
+Regras extras do `PUT`: `keywords[].servico` tem de existir em `services`; remover um serviço com oportunidade aberta responde 409 `service_in_use`; `routing.instagramRespostaPor` não pode ficar vazio e só aceita `RoleKey` de `shared/rbac/roles.ts` que tenha `prospect_ai.review` (`vendedor_formatacao`, `diretoria`, `admin_master` no piloto); `services[].funil` só aceita `expansao` ou `formatacao` (consultoria → `formatacao`).
 
 ### Fila (C2)
 

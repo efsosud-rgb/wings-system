@@ -40,7 +40,7 @@ Não pedir: `instagram_manage_insights`, `instagram_content_publish`, `ads_*`, n
 | Passo | Onde | Observação |
 |---|---|---|
 | Modo de desenvolvimento para construir e gravar o vídeo | app → topo da tela | Com acesso padrão, o app só enxerga contas com papel no app (contas da equipe). Clientes reais ficam de fora até a aprovação |
-| Papéis de teste | app → Funções do app → Testadores | Daniele, Luana e quem mais for comentar nos testes; cada uma aceita o convite |
+| Papéis de teste | app → Funções do app → Testadores | As contas de Instagram das vendedoras de Formatação, da Diretoria e do Admin Master (quem responde o Direct e comenta nos testes); cada uma aceita o convite |
 | Verificação da empresa | Configurações do negócio → Central de segurança | Exigida para acesso avançado. "Wings Company 01" consta como verificada; conferir que é o portfólio dono do app |
 | Revisão do app (acesso avançado) | app → Revisão do app → Permissões e recursos | Uma solicitação por permissão de 10.3, cada uma com descrição em inglês e vídeo (10.8) |
 | Modo Live (Ativo) | app → topo da tela | Só depois da aprovação. Exige as URLs de 10.5, ícone e categoria |

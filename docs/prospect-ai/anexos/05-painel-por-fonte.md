@@ -73,7 +73,7 @@ Cada evento é contado **no dia em que aconteceu** (fuso de São Paulo) e uma ve
 - **Campanha:** `leads.ad_platform` + `leads.ad_campaign_external_id` (`api/db/schema/leads.ts:151-152`) → `dim_campanha_resumo`. Sem id, mas com `utm_campaign`: a mesma regra de casamento de `api/modules/ads/dashboard/funnel-crm.ts:111-119` (UTM de rascunho, nome ou id). Sem nada: 0.
 - **Vendedor:** dono atual (`leads.owner_employee_id` :49, `prospect_opportunities.owner_employee_id`, `prospects.owner_employee_id` em `api/db/schema/prospecting.ts:39`; na ligação, `prospect_call_logs.employee_id`), na versão de `dim_usuario` vigente no dia do evento. Sem dono: 0. `shortcut:` usa o dono **na hora da carga**, não o da data do evento; trocar por `lead_events` `lead.owner_changed` se a troca de dono atrapalhar a leitura.
 - **Categoria:** `prospect_opportunities.category` da oportunidade ligada ao lead (`lead_id`); senão 0.
-- **Funil:** `leads.pipeline` (:101); oportunidade sem lead: o `funil` do serviço; prospect: `formatacao` (a prospecção Google sempre cria lead no funil Formatação).
+- **Funil:** `leads.pipeline` (:101); oportunidade sem lead: o `funil` do serviço; prospect: `formatacao` (a prospecção Google sempre cria lead no funil Formatação). O Prospect AI nunca grava `consultoria`: serviço de consultoria vai para `formatacao` (decisão do Eric em 29/10). O valor `consultoria` continua na dimensão porque leads de outras origens podem estar nesse funil.
 
 | Medida | Definição exata | Tabelas |
 |---|---|---|

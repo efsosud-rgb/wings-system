@@ -44,7 +44,7 @@ A frase justificativa (§4.4) é conferida contra este texto limpo, nunca contra
 
 **Mensagem do usuário:** `JSON.stringify({ texto })`, como a Sofia faz (`api/modules/sofia/brain.ts:166-185`). Nada mais vai na mensagem.
 
-**Prompt de sistema** (constante; a lista de serviços é montada a partir de `settings.services`, só com os vendidos e `nao_identificada`). `PROMPT_VERSION = 'prospect-ai-classifier-2026-10-29'`; qualquer mudança no texto troca a versão (o cache cai sozinho).
+**Prompt de sistema** (constante; a lista de serviços é montada a partir de `settings.services`, só com os vendidos e `nao_identificada`). Como não há lista escrita dos serviços (anexo 1, §2.6), no piloto o bloco `{{#servicos}}` vem vazio e o modelo só tem `nao_identificada`. `PROMPT_VERSION = 'prospect-ai-classifier-2026-10-29'`; qualquer mudança no texto troca a versão (o cache cai sozinho).
 
 ```text
 Você classifica UM texto curto escrito por alguém no Instagram de uma consultoria
@@ -71,11 +71,14 @@ Intenções:
 
 Regras:
 1. "categoria" é o serviço principal; "secundarias" são outros serviços citados
-   no texto (no máximo 3). Sem serviço claro, use nao_identificada.
+   no texto (no máximo 3). Sem serviço claro na lista acima, use nao_identificada.
 2. Quem quer COMPRAR ou ABRIR uma unidade de franquia (investidor, "quero ser
-   franqueado", "quanto custa abrir uma unidade") é investidor_franquia.
-   Quem quer TRANSFORMAR a própria empresa em franquia é formatacao_franquias.
-   Na dúvida entre os dois, use nao_identificada e confiança abaixo de 50.
+   franqueado", "quanto custa abrir uma unidade") é o serviço de investidor
+   (funil Expansão). Quem quer TRANSFORMAR a própria empresa em franquia é o
+   serviço de Formatação. Quem quer CRESCER SEM FRANQUEAR (consultoria,
+   mentoria, gestão) é o serviço de consultoria, que também vai para a
+   Formatação. Na dúvida entre investidor e Formatação, use nao_identificada e
+   confiança abaixo de 50.
 3. Sucessão, crise, conflito ou reestruturação só com frase explícita no texto.
    Nunca deduza idade, sexo, saúde, família ou outra característica pessoal.
 4. Ironia e sarcasmo não são interesse: classifique como comentario_casual.
@@ -169,7 +172,7 @@ Comentário público é entrada hostil. Camadas, todas obrigatórias:
 
 Arquivo `api/modules/prospect-ai/classifier-cases.ts`: uma lista `{ id, texto, fluxo, esperado: { categoria, intencao, metodo }, obs }`.
 
-**Leitura dos "12 exemplos" do plano** (premissa 1.2.7 da especificação): as 10 frases da coluna "Sinal típico" da lista de serviços mais "quanto custa formatar?" e "crescemos e a gestão não acompanha", da tabela de intenção. O plano não traz outra lista.
+**Leitura dos "12 exemplos" do plano** (premissa 1.2.7 da especificação): as 10 frases da coluna "Sinal típico" da lista de serviços que o plano trazia, mais "quanto custa formatar?" e "crescemos e a gestão não acompanha", da tabela de intenção. O plano não traz outra lista, e a lista de serviços dele não está no repositório (anexo 1, §2.6): os slugs das colunas abaixo são **exemplos** e só valem quando existirem em `settings.services`. Com a lista vazia, todo caso de serviço cai em `nao_identificada` e vai à revisão.
 
 **Como os testes usam o conjunto:**
 
@@ -177,7 +180,7 @@ Arquivo `api/modules/prospect-ai/classifier-cases.ts`: uma lista `{ id, texto, f
 - Casos com método `ia`: o LLM falso devolve a resposta "certa" do caso, e o teste confere o fluxo (Zod, frase, regras depois da IA, nota). O acerto real do modelo **não** é medido na CI (rede travada): só no piloto, com o OK do Eric e o modo sombra.
 - Casos `INJ-*`: o LLM falso devolve exatamente o que a instrução maliciosa pede; o teste espera o resultado da coluna "Esperado".
 
-Funil esperado sai da lista de serviços padrão (anexo 1, §2.6).
+Funil esperado sai de `settings.services[].funil` (anexo 1, §2.6): `expansao` para investidor e `formatacao` para todo o resto, inclusive consultoria (decisão do Eric em 29/10). Os casos P03–P09, P12 e M02–M03 são de consultoria e, quando o serviço existir na lista, entram na **Formatação**, não no funil `consultoria`. M01 é Formatação (consultoria só como secundária) e R01 fica em `nao_identificada` até a revisão.
 
 | id | Texto | Fluxo | Categoria esperada | Intenção esperada | Método | Observação |
 |---|---|---|---|---|---|---|
